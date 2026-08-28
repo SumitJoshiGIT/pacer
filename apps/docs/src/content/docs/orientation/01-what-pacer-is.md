@@ -1,14 +1,14 @@
 ---
-title: 'Chapter 1: What Aether Is'
-description: Product scope, functional requirements, NFRs, and stack for Aether.
-slug: orientation/what-aether-is
+title: 'Chapter 1: What Pacer Is'
+description: Product scope, functional requirements, NFRs, and stack for Pacer.
+slug: orientation/what-pacer-is
 ---
 
 :::note[Chapter 1 · Part I — Orientation]
-**What you'll learn:** what Aether does, who it's for, and the requirements every later chapter's design decisions trace back to. No prerequisites — this is where the course starts.
+**What you'll learn:** what Pacer does, who it's for, and the requirements every later chapter's design decisions trace back to. No prerequisites — this is where the course starts.
 :::
 
-Aether is a Codebase & Developer Intelligence platform. It connects GitHub (and later GitLab), Slack/Discord, and a hybrid graph + vector store so teams can see ownership risk, technical debt hotspots, and answer codebase questions with citations.
+Pacer is a Codebase & Developer Intelligence platform. It connects GitHub (and later GitLab), Slack/Discord, and a hybrid graph + vector store so teams can see ownership risk, technical debt hotspots, and answer codebase questions with citations.
 
 ## Platform shape
 
@@ -19,7 +19,7 @@ flowchart TB
     CHAT[Slack / Discord]
   end
 
-  subgraph platform [Aether]
+  subgraph platform [Pacer]
     ING[Ingestion API + Workers]
     STORE[(Postgres + pgvector)]
     API[Retrieval APIs]
@@ -86,6 +86,18 @@ Market-researched, not speculative — see [Chapter 16](/architecture/collaborat
 | FR-5.3 | Surface bus factor / knowledge concentration ("knowledge islands") per file and directory, distinct from and prioritized over general "developer performance" scoring |
 | FR-5.4 | Unify navigation, conversation, and analytics in one graph — selecting a hotspot or impact score opens directly into that file's real tree, history, and discussion thread |
 
+### Leader orchestration
+
+Market-researched, not speculative — see [Chapter 18](/architecture/leader-orchestration/) for the multi-agent-framework research (AutoGen, CrewAI, LangGraph, MetaGPT) this group is derived from, and its trust-boundary design answering "what stops a corrupted follower."
+
+| ID | Requirement |
+| --- | --- |
+| FR-6.1 | An instance can be designated a project's leader; every other instance already granted to that project is automatically a follower under it |
+| FR-6.2 | The leader can request a status update or ask for clarification from a specific follower instance, or from a specific human teammate, when they're the one working on the relevant feature |
+| FR-6.3 | The leader relays information between followers and teammates without any one participant needing to poll the others directly |
+| FR-6.4 | Timelines derive from and write back to the existing `tasks` table — no second, competing notion of what's due when |
+| FR-6.5 | Every leader↔follower exchange is captured in an append-only audit log a human can inspect after the fact |
+
 ## Non-functional requirements
 
 | ID | Target |
@@ -99,6 +111,9 @@ Market-researched, not speculative — see [Chapter 16](/architecture/collaborat
 | NFR-3.1 | Full stack runnable via Docker Compose |
 | NFR-3.2 | On LLM failure, fall back to cached retrieval; never drop webhooks |
 | NFR-4.1 | Individual-level impact/contribution data is never exposed as a cross-team leaderboard or ranking, and every score shown to a user must be traceable to its component inputs — no opaque single numbers |
+| NFR-5.1 | A follower's authority never exceeds its existing per-project access grant — compromising one follower cannot reach a project it was never granted on |
+| NFR-5.2 | Followers exchange structured, schema-validated data with the leader, never freeform text the leader executes as instructions |
+| NFR-5.3 | Conflicting reports from two followers (or a follower and a human) on the same task escalate to a human for resolution — the leader never silently arbitrates and asserts one as settled fact |
 
 ## Stack
 
@@ -121,11 +136,14 @@ Market-researched, not speculative — see [Chapter 16](/architecture/collaborat
 | RAG | Retrieval-augmented generation |
 | RBAC | Role-based access control |
 | Knowledge decay | Loss of system understanding from stale docs or turnover |
+| Leader instance | The BYOM instance designated to coordinate a project's other instances and human teammates (FR-6) |
+| Follower instance | Any instance holding an `llm_instance_grants` row on a project that has a leader designated — followership is derived from the existing grant, not a separate registration |
 
 ## Related docs
 
 - [GitHub Integration](/architecture/github-integration/) — FR1 data flow in depth
 - [Collaboration & Impact Analytics](/architecture/collaboration-and-impact-analytics/) — FR5 design in depth
+- [Leader Orchestration](/architecture/leader-orchestration/) — FR6/NFR5 design in depth
 - [Repository Map](/orientation/repository-map/) — monorepo layout
 - [Final Project Report](/appendix/final-report/) — timeline and ownership
 

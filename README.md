@@ -1,10 +1,10 @@
-# Aether
+# Pacer
 
 Codebase & developer intelligence platform — ownership visibility, technical debt signals, and cited answers from code + chat.
 
 ## Documentation
 
-**Live site:** [https://sumitjoshigit.github.io/Final-Year-Major-Project/](https://sumitjoshigit.github.io/Final-Year-Major-Project/)
+**Live site:** [https://sumitjoshigit.github.io/pacer/](https://sumitjoshigit.github.io/pacer/)
 
 | Section | Contents |
 | --- | --- |
@@ -25,7 +25,7 @@ Codebase & developer intelligence platform — ownership visibility, technical d
 ```bash
 # run docs locally
 pnpm --filter docs dev
-# → http://localhost:4321/Final-Year-Major-Project/
+# → http://localhost:4321/pacer/
 ```
 
 ## Apps
