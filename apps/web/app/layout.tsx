@@ -10,7 +10,7 @@ import { Providers } from "./providers";
 const geist = Geist({subsets:['latin'],variable:'--font-sans'});
 
 export const metadata: Metadata = {
-  title: "Aether",
+  title: "Pacer",
   description: "Autonomous Codebase & Developer Intelligence Platform"
 };
 
@@ -20,9 +20,9 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       <body>
         <Providers>
           <nav className="sticky top-0 z-20 flex h-14 items-center justify-between border-b border-border bg-background/80 px-8 backdrop-blur-sm">
-            <Link href="/" className="flex items-center gap-0.5 text-base font-semibold tracking-tight">
-              <img src="/icon.svg" alt="A" className="h-5 w-5" />
-              ether
+            <Link href="/" className="flex items-center gap-1.5 text-base font-semibold tracking-tight">
+              <img src="/icon.svg" alt="Pacer logo" className="h-5 w-5" />
+              Pacer
             </Link>
             <UserMenu />
           </nav>
