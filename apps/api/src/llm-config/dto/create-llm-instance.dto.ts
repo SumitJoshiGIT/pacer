@@ -1,4 +1,4 @@
-import { IsIn, IsOptional, IsString, MinLength } from 'class-validator';
+import { IsIn, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 
 // Duplicated from packages/shared/src/llm/provider.ts's SUPPORTED_PROVIDERS
 // ids rather than imported: class-validator's @IsIn needs this array at
@@ -9,13 +9,18 @@ import { IsIn, IsOptional, IsString, MinLength } from 'class-validator';
 const PROVIDER_IDS = ['claude', 'gemini', 'openai', 'deepseek', 'ollama'] as const;
 type ProviderId = (typeof PROVIDER_IDS)[number];
 
-export class UpdateLlmConfigDto {
+export class CreateLlmInstanceDto {
+  @IsString()
+  @MinLength(1)
+  @MaxLength(100)
+  label: string;
+
+  // Fixed for the life of the instance — a provider switch means creating
+  // a new instance and deleting the old one, not editing this in place
+  // (see UpdateLlmInstanceDto, which has no provider field at all).
   @IsIn(PROVIDER_IDS)
   provider: ProviderId;
 
-  // Omit to leave the currently-stored key untouched (e.g. saving a model
-  // override shouldn't force re-entering the key) — only a provider switch
-  // or an explicit new value replaces it. See LlmConfigService.upsert.
   @IsOptional()
   @IsString()
   @MinLength(1)
