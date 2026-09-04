@@ -1,12 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { MessageCircle, Plus, Send, Trash2 } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { Badge } from "@/components/ui/badge";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ApiError } from "@/lib/api-client";
 import {
   conversationKeys,
@@ -18,6 +19,8 @@ import {
   type ConversationMessage,
   type RetrievalCitation,
 } from "@/lib/conversations-api";
+import { getProjectLlmInstances, llmConfigKeys } from "@/lib/llm-config-api";
+import { CitationChip } from "./citation-chip";
 
 function toErrorMessage(err: unknown): string {
   return err instanceof ApiError ? err.message : "Something went wrong.";
@@ -32,17 +35,52 @@ interface StreamingMessage {
 /** Self-contained (own queries/mutations), matching every other project route's convention. */
 export function ProjectChatSection({ projectId }: { projectId: string }) {
   const queryClient = useQueryClient();
+  const router = useRouter();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [input, setInput] = useState("");
   const [streaming, setStreaming] = useState<StreamingMessage | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
   const [isSending, setIsSending] = useState(false);
+  // Citations picked (via a chip's circle) from a past message, force-
+  // included in the NEXT message's retrieval context — cleared once that
+  // message is sent, same lifecycle as `input`.
+  const [pickedCitations, setPickedCitations] = useState<RetrievalCitation[]>([]);
+  const pickedCitationIds = new Set(pickedCitations.map((c) => c.id));
   const scrollRef = useRef<HTMLDivElement>(null);
+
+  function toggleCitation(citation: RetrievalCitation) {
+    setPickedCitations((prev) =>
+      prev.some((c) => c.id === citation.id) ? prev.filter((c) => c.id !== citation.id) : [...prev, citation],
+    );
+  }
+
+  function openInGraph(citation: RetrievalCitation) {
+    if (!citation.path) return;
+    router.push(`/dashboard/projects/${projectId}/graph?path=${encodeURIComponent(citation.path)}`);
+  }
 
   const conversationsQuery = useQuery({
     queryKey: conversationKeys.list(projectId),
     queryFn: () => listConversations(projectId),
   });
+
+  // Per-message, not per-conversation: whatever's selected here is what
+  // the NEXT send uses, and stays selectable/switchable for every
+  // following message in the same thread. Empty when the project has no
+  // BYOM instances granted to the caller — the picker itself just doesn't
+  // render then, same look as before this feature existed.
+  const instancesQuery = useQuery({
+    queryKey: llmConfigKeys.projectInstances(projectId),
+    queryFn: () => getProjectLlmInstances(projectId),
+  });
+  const instances = instancesQuery.data?.instances ?? [];
+  const [selectedInstanceId, setSelectedInstanceId] = useState<string | undefined>(undefined);
+
+  useEffect(() => {
+    if (instancesQuery.data && selectedInstanceId === undefined) {
+      setSelectedInstanceId(instancesQuery.data.defaultInstanceId ?? undefined);
+    }
+  }, [instancesQuery.data, selectedInstanceId]);
 
   const detailQuery = useQuery({
     queryKey: conversationKeys.detail(projectId, selectedId ?? ""),
@@ -85,18 +123,27 @@ export function ProjectChatSection({ projectId }: { projectId: string }) {
       setSelectedId(conversationId);
     }
 
+    const pinnedCitationIds = pickedCitations.map((c) => c.id);
     setInput("");
+    setPickedCitations([]);
     setSendError(null);
     setIsSending(true);
     setStreaming({ text: "", citations: [], fallback: false });
 
     try {
-      await postMessage(projectId, conversationId, content, {
-        onToken: (text) => setStreaming((prev) => (prev ? { ...prev, text: prev.text + text } : prev)),
-        onDone: (citations) => setStreaming((prev) => (prev ? { ...prev, citations } : prev)),
-        onFallback: (context, citations) => setStreaming({ text: context, citations, fallback: true }),
-        onError: (message) => setSendError(message),
-      });
+      await postMessage(
+        projectId,
+        conversationId,
+        content,
+        {
+          onToken: (text) => setStreaming((prev) => (prev ? { ...prev, text: prev.text + text } : prev)),
+          onDone: (citations) => setStreaming((prev) => (prev ? { ...prev, citations } : prev)),
+          onFallback: (context, citations) => setStreaming({ text: context, citations, fallback: true }),
+          onError: (message) => setSendError(message),
+        },
+        selectedInstanceId,
+        pinnedCitationIds.length > 0 ? pinnedCitationIds : undefined,
+      );
     } catch (err) {
       setSendError(toErrorMessage(err));
     } finally {
@@ -171,7 +218,13 @@ export function ProjectChatSection({ projectId }: { projectId: string }) {
             ) : (
               <>
                 {messages.map((message) => (
-                  <ChatMessage key={message.id} message={message} />
+                  <ChatMessage
+                    key={message.id}
+                    message={message}
+                    pickedIds={pickedCitationIds}
+                    onTogglePick={toggleCitation}
+                    onOpenGraph={openInGraph}
+                  />
                 ))}
                 {streaming && (
                   <ChatMessage
@@ -183,6 +236,9 @@ export function ProjectChatSection({ projectId }: { projectId: string }) {
                       synthesized: !streaming.fallback,
                       createdAt: new Date().toISOString(),
                     }}
+                    pickedIds={pickedCitationIds}
+                    onTogglePick={toggleCitation}
+                    onOpenGraph={openInGraph}
                   />
                 )}
               </>
@@ -190,6 +246,34 @@ export function ProjectChatSection({ projectId }: { projectId: string }) {
           </div>
 
           {sendError && <p className="text-sm text-destructive">{sendError}</p>}
+
+          {pickedCitations.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1">
+              <span className="text-xs text-muted-foreground">Referencing:</span>
+              {pickedCitations.map((citation) => (
+                <CitationChip key={citation.id} citation={citation} picked onTogglePick={() => toggleCitation(citation)} />
+              ))}
+            </div>
+          )}
+
+          {instances.length > 0 && (
+            <Select
+              value={selectedInstanceId ?? "__default__"}
+              onValueChange={(v) => setSelectedInstanceId(v === "__default__" ? undefined : v)}
+            >
+              <SelectTrigger size="sm" className="w-56 self-start" aria-label="AI model">
+                <SelectValue placeholder="Platform default" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__default__">Platform default</SelectItem>
+                {instances.map((instance) => (
+                  <SelectItem key={instance.id} value={instance.id}>
+                    {instance.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
 
           <div className="flex shrink-0 gap-2">
             <Textarea
@@ -215,7 +299,17 @@ export function ProjectChatSection({ projectId }: { projectId: string }) {
   );
 }
 
-function ChatMessage({ message }: { message: ConversationMessage }) {
+function ChatMessage({
+  message,
+  pickedIds,
+  onTogglePick,
+  onOpenGraph,
+}: {
+  message: ConversationMessage;
+  pickedIds?: Set<string>;
+  onTogglePick?: (citation: RetrievalCitation) => void;
+  onOpenGraph?: (citation: RetrievalCitation) => void;
+}) {
   const isUser = message.role === "user";
   return (
     <div className={`flex ${isUser ? "justify-end" : "justify-start"}`}>
@@ -229,9 +323,13 @@ function ChatMessage({ message }: { message: ConversationMessage }) {
         {message.citations.length > 0 && (
           <div className="mt-2 flex flex-wrap gap-1">
             {message.citations.map((citation) => (
-              <Badge key={citation.id} variant="secondary" className="text-[10px]">
-                {citation.sourceType}
-              </Badge>
+              <CitationChip
+                key={citation.id}
+                citation={citation}
+                picked={pickedIds?.has(citation.id)}
+                onTogglePick={onTogglePick ? () => onTogglePick(citation) : undefined}
+                onOpenGraph={onOpenGraph ? () => onOpenGraph(citation) : undefined}
+              />
             ))}
           </div>
         )}

@@ -2,9 +2,18 @@ import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { Pool } from 'pg';
 import { PG_POOL } from '../database/database.module';
 import { LlmConfigService } from '../llm-config/llm-config.service';
+import { PaymentRequiredException } from '../common/payment-required.exception';
+import { SHARED_BILLING, type SharedBillingGateway } from '../billing/shared-billing.provider';
 import { QueryRequestDto } from './dto/query-request.dto';
 import { RetrievedContext, SynthesizeOutcome } from './interfaces/retrieval.interface';
 import { SHARED_LLM, type SharedLlmGateway } from './shared-llm.provider';
+
+// Mirrors provider.ts's own env-var default when no per-org config is
+// resolved — provider.ts doesn't export resolveProvider() itself, and this
+// is only used for the token_usage_events.provider label (an analytics/
+// display field, not the actual dispatch decision, which still happens
+// correctly inside synthesizeAnswer() regardless of this constant).
+const DEFAULT_RETRIEVAL_PROVIDER = 'gemini';
 
 /**
  * Thin NestJS wrapper: resolves projectId -> repositoryId (a 404-on-missing-
@@ -20,6 +29,7 @@ export class RetrievalService {
   constructor(
     @Inject(PG_POOL) private readonly pool: Pool,
     @Inject(SHARED_LLM) private readonly shared: SharedLlmGateway,
+    @Inject(SHARED_BILLING) private readonly billing: SharedBillingGateway,
     private readonly llmConfigService: LlmConfigService
   ) {}
 
@@ -33,9 +43,9 @@ export class RetrievalService {
     return result.rows[0].id;
   }
 
-  async retrieveContext(question: string, projectId: string): Promise<RetrievedContext> {
+  async retrieveContext(question: string, projectId: string, pinnedCitationIds?: string[]): Promise<RetrievedContext> {
     const repositoryId = await this.requireRepositoryId(projectId);
-    return this.shared.retrieveContext(this.pool, question, repositoryId);
+    return this.shared.retrieveContext(this.pool, question, repositoryId, pinnedCitationIds);
   }
 
   /**
@@ -44,23 +54,44 @@ export class RetrievalService {
    * method is real (not a stub) and independently callable/testable —
    * it's what makes NFR-3.2 verifiable without retrieveContext() existing.
    *
-   * projectId resolves the calling org's BYOM config (undefined when the
-   * org has never configured one — falls through to the operator's env-var
-   * default exactly as before this feature existed).
+   * projectId + userId resolve which BYOM instance answers this query —
+   * an explicit `instanceId` (the chat picker) must be one the caller
+   * (userId) currently has role-based access to in this project, else
+   * LlmConfigService.resolveForProject throws Forbidden; omitted falls
+   * back to the project's default instance; and undefined (no instance at
+   * all) falls through to the operator's env-var default exactly as
+   * before this feature existed.
    */
-  async synthesize(question: string, context: RetrievedContext, projectId: string): Promise<SynthesizeOutcome> {
-    const config = await this.llmConfigService.resolveForProject(projectId);
+  async synthesize(
+    question: string,
+    context: RetrievedContext,
+    projectId: string,
+    userId: string,
+    instanceId?: string
+  ): Promise<SynthesizeOutcome> {
+    const quota = await this.billing.checkQuota(this.pool, projectId);
+    if (!quota.allowed) {
+      throw new PaymentRequiredException(quota.reason);
+    }
+
+    const config = await this.llmConfigService.resolveForProject(projectId, userId, instanceId);
     const result = await this.shared.synthesizeAnswer({ question, context: context.text }, config);
 
     if (!result.ok) {
       return { synthesized: false, context: context.text, citations: context.citations };
     }
 
-    return { synthesized: true, stream: result.stream, citations: context.citations };
+    return {
+      synthesized: true,
+      stream: result.stream,
+      citations: context.citations,
+      usage: result.usage,
+      provider: config?.provider ?? DEFAULT_RETRIEVAL_PROVIDER
+    };
   }
 
-  async query(dto: QueryRequestDto, projectId: string): Promise<SynthesizeOutcome> {
+  async query(dto: QueryRequestDto, projectId: string, userId: string): Promise<SynthesizeOutcome> {
     const context = await this.retrieveContext(dto.question, projectId);
-    return this.synthesize(dto.question, context, projectId);
+    return this.synthesize(dto.question, context, projectId, userId, dto.instanceId);
   }
 }

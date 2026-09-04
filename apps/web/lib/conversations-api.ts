@@ -4,6 +4,9 @@ import { parseSseStream } from "./sse-client";
 export interface RetrievalCitation {
   id: string;
   sourceType: string;
+  /** Only present when the citation has a real file location — lets a chip open the graph at that node. */
+  path?: string;
+  symbolName?: string;
 }
 
 export interface ConversationSummary {
@@ -72,11 +75,18 @@ export interface PostMessageHandlers {
  * error response (e.g. conversation not found) — only once headers confirm
  * a real event-stream response has started do we hand off to the parser.
  */
-export async function postMessage(projectId: string, conversationId: string, content: string, handlers: PostMessageHandlers): Promise<void> {
+export async function postMessage(
+  projectId: string,
+  conversationId: string,
+  content: string,
+  handlers: PostMessageHandlers,
+  instanceId?: string,
+  pinnedCitationIds?: string[],
+): Promise<void> {
   const res = await apiFetch(`/api/v1/projects/${projectId}/conversations/${conversationId}/messages`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ content }),
+    body: JSON.stringify({ content, instanceId, pinnedCitationIds }),
   });
   await throwIfNotOk(res);
   if (!res.body) {

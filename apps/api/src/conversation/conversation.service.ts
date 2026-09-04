@@ -115,7 +115,7 @@ export class ConversationService {
    * assistant reply (it holds the Response object); this only prepares the
    * turn and persists the user's half.
    */
-  async prepareTurn(conversationId: string, projectId: string, userId: string, content: string) {
+  async prepareTurn(conversationId: string, projectId: string, userId: string, content: string, pinnedCitationIds?: string[]) {
     await this.requireOwnedConversation(conversationId, userId);
 
     const historyResult = await this.pool.query<Pick<MessageRow, 'role' | 'content'>>(
@@ -132,7 +132,7 @@ export class ConversationService {
       [conversationId, content]
     );
 
-    const retrievedContext = await this.retrievalService.retrieveContext(content, projectId);
+    const retrievedContext = await this.retrievalService.retrieveContext(content, projectId, pinnedCitationIds);
     const historyAugmentedQuestion = buildHistoryAugmentedQuestion(history, content);
 
     return { retrievedContext, historyAugmentedQuestion };

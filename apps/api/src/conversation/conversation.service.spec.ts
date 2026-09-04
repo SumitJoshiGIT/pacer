@@ -112,7 +112,18 @@ describe('ConversationService', () => {
 
       await service.prepareTurn('c1', 'proj-1', 'user-1', 'how does auth work?');
 
-      expect(retrieveContext).toHaveBeenCalledWith('how does auth work?', 'proj-1');
+      expect(retrieveContext).toHaveBeenCalledWith('how does auth work?', 'proj-1', undefined);
+    });
+
+    it('forwards pinnedCitationIds through to retrieveContext', async () => {
+      query.mockResolvedValueOnce({ rows: [{ id: 'c1', title: 't', created_at: 't', updated_at: 't' }] });
+      query.mockResolvedValueOnce({ rows: [] });
+      query.mockResolvedValueOnce({ rows: [] });
+      retrieveContext.mockResolvedValue({ text: 'ctx', citations: [] });
+
+      await service.prepareTurn('c1', 'proj-1', 'user-1', 'how does auth work?', ['emb-pinned']);
+
+      expect(retrieveContext).toHaveBeenCalledWith('how does auth work?', 'proj-1', ['emb-pinned']);
     });
 
     it('returns the raw question unchanged when there is no history yet', async () => {

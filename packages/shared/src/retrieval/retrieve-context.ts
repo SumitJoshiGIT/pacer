@@ -12,6 +12,13 @@ const MAX_CONTEXT_CHARS = 12000;
 export interface RetrievalCitation {
   id: string;
   sourceType: string;
+  /** Only present for citations with a real file location — graph-derived
+   * "code" citations always have one; vector hits only when their
+   * embeddings.metadata happens to carry a path (real code-content
+   * embeddings don't exist in the ingestion pipeline yet, see below, but
+   * this session's own manual backfill populated metadata.path this way). */
+  path?: string;
+  symbolName?: string;
 }
 
 export interface RetrievedContext {
@@ -66,7 +73,20 @@ interface ContextBlock {
  * processor, no HTTP involved at all) need the identical logic against the
  * same Postgres — same reasoning packages/shared/src/llm/ already exists for.
  */
-export async function retrieveContext(pool: Pool, question: string, repositoryId: string): Promise<RetrievedContext> {
+export async function retrieveContext(
+  pool: Pool,
+  question: string,
+  repositoryId: string,
+  pinnedCitationIds?: string[]
+): Promise<RetrievedContext> {
+  // User-picked citations (chat UI's "pin as reference" chip control) are
+  // fetched first and always included, ahead of fresh similarity search —
+  // mergeAndRank fills the char budget in array order, so pinned content
+  // gets priority. Their ids also seed alreadyCited so neither the fresh
+  // vector search nor graph traversal below re-surfaces (and duplicates) one.
+  const pinnedBlocks = pinnedCitationIds?.length ? await fetchPinnedBlocks(pool, repositoryId, pinnedCitationIds) : [];
+  const alreadyCited = new Set(pinnedBlocks.map((block) => block.citation.id));
+
   const [queryVector] = await embedTexts([question], { inputType: "query" });
 
   const vectorHits = await pool.query<VectorHitRow>(
@@ -78,22 +98,77 @@ export async function retrieveContext(pool: Pool, question: string, repositoryId
     [`[${queryVector.join(",")}]`, repositoryId, TOP_K]
   );
 
-  if (vectorHits.rows.length === 0) {
+  const freshRows = vectorHits.rows.filter((row) => !alreadyCited.has(row.embedding_id));
+
+  if (freshRows.length === 0 && pinnedBlocks.length === 0) {
     return { text: "", citations: [] };
   }
 
-  const blocks: ContextBlock[] = vectorHits.rows.map((row) => ({
-    citation: { id: row.embedding_id, sourceType: row.source_type },
+  const blocks: ContextBlock[] = freshRows.map((row) => ({
+    citation: {
+      id: row.embedding_id,
+      sourceType: row.source_type,
+      path: typeof row.metadata?.path === "string" ? row.metadata.path : undefined
+    },
     text: `[source: ${row.embedding_id}] (${row.source_type})\n${row.text}`
   }));
+  for (const block of blocks) {
+    alreadyCited.add(block.citation.id);
+  }
 
-  const graphBlocks = await gatherGraphContext(
-    pool,
-    vectorHits.rows.map((row) => row.embedding_id),
-    new Set(blocks.map((block) => block.citation.id))
+  const graphBlocks =
+    freshRows.length > 0 ? await gatherGraphContext(pool, freshRows.map((row) => row.embedding_id), alreadyCited) : [];
+
+  return mergeAndRank([...pinnedBlocks, ...blocks, ...graphBlocks]);
+}
+
+/**
+ * Resolves user-pinned citation ids to real content, repo-scoped so a client
+ * can never pin an id from a repo it doesn't have access to (falls out of
+ * the caller-resolved repositoryId, no separate check needed). Most ids
+ * resolve via embeddings (vector-hit or previously-cited graph-derived
+ * citations that happen to have a stored embedding); anything left over is
+ * tried against tree_nodes by node_hash, covering graph-derived "code"
+ * citations that were only ever a structural pointer, never embedded.
+ */
+async function fetchPinnedBlocks(pool: Pool, repositoryId: string, ids: string[]): Promise<ContextBlock[]> {
+  const embeddingHits = await pool.query<VectorHitRow>(
+    `SELECT embedding_id, source_type, metadata, text FROM embeddings WHERE embedding_id = ANY($1::text[]) AND repo_id = $2`,
+    [ids, repositoryId]
   );
+  const blocks: ContextBlock[] = embeddingHits.rows.map((row) => ({
+    citation: {
+      id: row.embedding_id,
+      sourceType: row.source_type,
+      path: typeof row.metadata?.path === "string" ? row.metadata.path : undefined
+    },
+    text: `[source: ${row.embedding_id}] (${row.source_type}, pinned by user)\n${row.text}`
+  }));
 
-  return mergeAndRank([...blocks, ...graphBlocks]);
+  const stillMissing = ids.filter((id) => !blocks.some((block) => block.citation.id === id));
+  if (stillMissing.length === 0) {
+    return blocks;
+  }
+
+  // DISTINCT ON: the same node_hash can appear under multiple commit_trees
+  // (same file content across commits/branches) — one block per id, not one
+  // per occurrence.
+  const nodeHits = await pool.query<{ path: string | null; symbol_name: string | null; node_hash: string }>(
+    `SELECT DISTINCT ON (tn.node_hash) tn.path, tn.symbol_name, tn.node_hash
+       FROM tree_nodes tn
+       JOIN commit_trees ct ON ct.id = tn.commit_tree_id
+      WHERE tn.node_hash = ANY($1::text[]) AND ct.repository_id = $2`,
+    [stillMissing, repositoryId]
+  );
+  for (const row of nodeHits.rows) {
+    const label = row.symbol_name ? `${row.path}#${row.symbol_name}` : row.path;
+    blocks.push({
+      citation: { id: row.node_hash, sourceType: "code", path: row.path ?? undefined, symbolName: row.symbol_name ?? undefined },
+      text: `[source: ${row.node_hash}] (code, path=${label}, pinned by user)`
+    });
+  }
+
+  return blocks;
 }
 
 /**
@@ -155,7 +230,7 @@ async function gatherGraphContext(pool: Pool, embeddingIds: string[], alreadyCit
 
     const neighborLabel = neighborSymbol ? `${neighborPath}#${neighborSymbol}` : neighborPath;
     blocks.push({
-      citation: { id: neighborHash, sourceType: "code" },
+      citation: { id: neighborHash, sourceType: "code", path: neighborPath ?? undefined, symbolName: neighborSymbol ?? undefined },
       text: `[source: ${neighborHash}] (code, path=${neighborLabel}) — related via "${row.edge_type}"${row.label ? ` (${row.label})` : ""} to ${anchorPath}`
     });
   }

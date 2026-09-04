@@ -3,11 +3,12 @@ import { RetrievalController } from './retrieval.controller';
 import { RetrievalService } from './retrieval.service';
 import { SHARED_LLM, createSharedLlmGateway } from './shared-llm.provider';
 import { LlmConfigModule } from '../llm-config/llm-config.module';
+import { BillingModule } from '../billing/billing.module';
 
 @Module({
-  imports: [LlmConfigModule],
+  imports: [LlmConfigModule, BillingModule],
   controllers: [RetrievalController],
   providers: [RetrievalService, { provide: SHARED_LLM, useFactory: createSharedLlmGateway }],
-  exports: [RetrievalService],
+  exports: [RetrievalService, BillingModule],
 })
 export class RetrievalModule {}

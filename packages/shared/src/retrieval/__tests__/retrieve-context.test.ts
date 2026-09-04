@@ -68,7 +68,7 @@ describe("retrieveContext", () => {
 
     expect(result.citations).toEqual([
       { id: "emb-1", sourceType: "comment" },
-      { id: "hash-session", sourceType: "code" }
+      { id: "hash-session", sourceType: "code", path: "src/session.ts" }
     ]);
     expect(result.text).toContain("left a review comment here");
     expect(result.text).toContain("src/session.ts");
@@ -117,5 +117,47 @@ describe("retrieveContext", () => {
     const result = await retrieveContext(pool, "question", "repo-1");
 
     expect(result.citations).toEqual([{ id: "emb-1", sourceType: "comment" }]);
+  });
+
+  describe("pinnedCitationIds", () => {
+    it("resolves a pinned id via the embeddings table and always includes it", async () => {
+      embedTexts.mockResolvedValue([[0.1, 0.2, 0.3]]);
+      const pool = makePool([
+        { rows: [{ embedding_id: "emb-pinned", source_type: "code", metadata: { path: "src/pinned.ts" }, text: "pinned content" }] }, // fetchPinnedBlocks: embeddings lookup
+        { rows: [] } // fresh vector hits
+      ]);
+
+      const result = await retrieveContext(pool, "question", "repo-1", ["emb-pinned"]);
+
+      expect(result.citations).toEqual([{ id: "emb-pinned", sourceType: "code", path: "src/pinned.ts" }]);
+      expect(result.text).toContain("pinned content");
+    });
+
+    it("falls back to tree_nodes by node_hash when a pinned id has no embeddings row (graph-derived citation)", async () => {
+      embedTexts.mockResolvedValue([[0.1, 0.2, 0.3]]);
+      const pool = makePool([
+        { rows: [] }, // fetchPinnedBlocks: embeddings lookup — nothing found
+        { rows: [{ path: "src/x.ts", symbol_name: "foo", node_hash: "hash-pinned" }] }, // tree_nodes fallback
+        { rows: [] } // fresh vector hits
+      ]);
+
+      const result = await retrieveContext(pool, "question", "repo-1", ["hash-pinned"]);
+
+      expect(result.citations).toEqual([{ id: "hash-pinned", sourceType: "code", path: "src/x.ts", symbolName: "foo" }]);
+    });
+
+    it("does not duplicate a citation that is both pinned and freshly surfaced by similarity search", async () => {
+      embedTexts.mockResolvedValue([[0.1, 0.2, 0.3]]);
+      const pool = makePool([
+        { rows: [{ embedding_id: "emb-1", source_type: "comment", metadata: {}, text: "pinned text" }] }, // pinned
+        { rows: [{ embedding_id: "emb-1", source_type: "comment", metadata: {}, text: "fresh text", distance: 0.1 }] } // same id, fresh search
+      ]);
+
+      const result = await retrieveContext(pool, "question", "repo-1", ["emb-1"]);
+
+      expect(result.citations).toEqual([{ id: "emb-1", sourceType: "comment" }]);
+      expect(result.text).toContain("pinned text");
+      expect(result.text).not.toContain("fresh text");
+    });
   });
 });

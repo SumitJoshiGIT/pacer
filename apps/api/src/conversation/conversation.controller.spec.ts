@@ -37,13 +37,19 @@ describe('ConversationController', () => {
   const prepareTurn = jest.fn();
   const recordAssistantReply = jest.fn();
   const synthesize = jest.fn();
+  const dbQuery = jest.fn();
+  const checkQuota = jest.fn();
+  const recordUsage = jest.fn();
   let controller: ConversationController;
 
   beforeEach(() => {
     jest.resetAllMocks();
+    recordUsage.mockResolvedValue(undefined);
     controller = new ConversationController(
       { listForProject, create, getDetail, remove, prepareTurn, recordAssistantReply } as unknown as ConversationService,
       { synthesize } as unknown as RetrievalService,
+      { query: dbQuery } as never,
+      { checkQuota, recordUsage } as never,
     );
   });
 
@@ -80,17 +86,51 @@ describe('ConversationController', () => {
       async function* stream() {
         yield 'answer';
       }
-      synthesize.mockResolvedValue({ synthesized: true, stream: stream(), citations: [{ id: 'e1', sourceType: 'comment' }] });
+      synthesize.mockResolvedValue({
+        synthesized: true,
+        stream: stream(),
+        citations: [{ id: 'e1', sourceType: 'comment' }],
+        usage: Promise.resolve({ inputTokens: 50, outputTokens: 10 }),
+        provider: 'gemini',
+      });
       recordAssistantReply.mockResolvedValue(undefined);
       const { res, writes } = makeFakeResponse();
 
       await controller.postMessage('proj-1', 'c1', { content: 'latest question' }, makeRequest('user-1'), res);
 
-      expect(prepareTurn).toHaveBeenCalledWith('c1', 'proj-1', 'user-1', 'latest question');
-      expect(synthesize).toHaveBeenCalledWith('Previous conversation:\n...\n\nUser: latest question', { text: 'ctx', citations: [{ id: 'e1', sourceType: 'comment' }] }, 'proj-1');
+      expect(prepareTurn).toHaveBeenCalledWith('c1', 'proj-1', 'user-1', 'latest question', undefined);
+      expect(synthesize).toHaveBeenCalledWith(
+        'Previous conversation:\n...\n\nUser: latest question',
+        { text: 'ctx', citations: [{ id: 'e1', sourceType: 'comment' }] },
+        'proj-1',
+        'user-1',
+        undefined,
+      );
       expect(writes.some((w) => w.startsWith('event: token'))).toBe(true);
       expect(writes.some((w) => w.startsWith('event: done'))).toBe(true);
       expect(recordAssistantReply).toHaveBeenCalledWith('c1', 'answer', [{ id: 'e1', sourceType: 'comment' }], true);
+      expect(recordUsage).toHaveBeenCalledWith(expect.anything(), {
+        projectId: 'proj-1',
+        provider: 'gemini',
+        inputTokens: 50,
+        outputTokens: 10,
+      });
+    });
+
+    it('forwards pinnedCitationIds from the dto to prepareTurn', async () => {
+      prepareTurn.mockResolvedValue({ retrievedContext: { text: 'ctx', citations: [] }, historyAugmentedQuestion: 'question' });
+      synthesize.mockResolvedValue({ synthesized: false, context: 'ctx', citations: [] });
+      const { res } = makeFakeResponse();
+
+      await controller.postMessage(
+        'proj-1',
+        'c1',
+        { content: 'question', pinnedCitationIds: ['emb-pinned'] },
+        makeRequest('user-1'),
+        res,
+      );
+
+      expect(prepareTurn).toHaveBeenCalledWith('c1', 'proj-1', 'user-1', 'question', ['emb-pinned']);
     });
 
     it('persists the fallback context when synthesis is unavailable (NFR-3.2)', async () => {
@@ -105,6 +145,7 @@ describe('ConversationController', () => {
 
       expect(writes.some((w) => w.startsWith('event: fallback'))).toBe(true);
       expect(recordAssistantReply).toHaveBeenCalledWith('c1', 'raw context', [], false);
+      expect(recordUsage).not.toHaveBeenCalled();
     });
   });
 });

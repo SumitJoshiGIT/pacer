@@ -16,6 +16,15 @@ vi.mock("@/lib/conversations-api", async () => {
   return { ...actual, listConversations, createConversation, getConversation, deleteConversation, postMessage };
 });
 
+const { getProjectLlmInstances } = vi.hoisted(() => ({ getProjectLlmInstances: vi.fn() }));
+vi.mock("@/lib/llm-config-api", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/llm-config-api")>("@/lib/llm-config-api");
+  return { ...actual, getProjectLlmInstances };
+});
+
+const { routerPush } = vi.hoisted(() => ({ routerPush: vi.fn() }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: routerPush }) }));
+
 import { ProjectChatSection } from "./project-chat-section";
 
 const projectId = "p-1";
@@ -48,6 +57,9 @@ describe("ProjectChatSection", () => {
     getConversation.mockReset();
     deleteConversation.mockReset();
     postMessage.mockReset();
+    routerPush.mockReset();
+    getProjectLlmInstances.mockReset();
+    getProjectLlmInstances.mockResolvedValue({ instances: [], defaultInstanceId: null });
   });
 
   it("shows an empty state when no conversation is selected", async () => {
@@ -102,7 +114,7 @@ describe("ProjectChatSection", () => {
     await user.type(textbox, "what about that file?");
     await user.click(screen.getByRole("button", { name: /send message/i }));
 
-    await waitFor(() => expect(postMessage).toHaveBeenCalledWith(projectId, "c-1", "what about that file?", expect.any(Object)));
+    await waitFor(() => expect(postMessage).toHaveBeenCalledWith(projectId, "c-1", "what about that file?", expect.any(Object), undefined, undefined));
   });
 
   it("creates a new conversation on first send when none is selected", async () => {
@@ -120,7 +132,7 @@ describe("ProjectChatSection", () => {
     await user.click(screen.getByRole("button", { name: /send message/i }));
 
     await waitFor(() => expect(createConversation).toHaveBeenCalledWith(projectId));
-    await waitFor(() => expect(postMessage).toHaveBeenCalledWith(projectId, "c-1", "first question", expect.any(Object)));
+    await waitFor(() => expect(postMessage).toHaveBeenCalledWith(projectId, "c-1", "first question", expect.any(Object), undefined, undefined));
   });
 
   it("shows a distinct note for a fallback (unsynthesized) reply", async () => {
@@ -149,5 +161,124 @@ describe("ProjectChatSection", () => {
     await user.click(screen.getByRole("button", { name: /send message/i }));
 
     expect(await screen.findByText(/ai synthesis unavailable/i)).toBeInTheDocument();
+  });
+
+  it("pre-selects the project's default instance and threads it into postMessage", async () => {
+    listConversations.mockResolvedValue([conversation]);
+    getConversation.mockResolvedValue(conversationDetail);
+    getProjectLlmInstances.mockResolvedValue({
+      instances: [
+        { id: "inst-1", label: "Team Claude", provider: "claude", model: null, baseUrl: null, hasApiKey: true },
+        { id: "inst-2", label: "Local Ollama", provider: "ollama", model: "llama3.1", baseUrl: "http://localhost:11434", hasApiKey: false },
+      ],
+      defaultInstanceId: "inst-1",
+    });
+    postMessage.mockResolvedValue(undefined);
+    renderSection();
+
+    const item = await screen.findByText("Auth question");
+    const user = userEvent.setup();
+    await user.click(item);
+    await screen.findByText("how does auth work?");
+
+    expect(await screen.findByText("Team Claude")).toBeInTheDocument();
+
+    const textbox = screen.getByPlaceholderText("Ask a question...");
+    await user.type(textbox, "which model answered?");
+    await user.click(screen.getByRole("button", { name: /send message/i }));
+
+    await waitFor(() =>
+      expect(postMessage).toHaveBeenCalledWith(projectId, "c-1", "which model answered?", expect.any(Object), "inst-1", undefined),
+    );
+  });
+
+  it("switches instances per-message via the picker", async () => {
+    listConversations.mockResolvedValue([conversation]);
+    getConversation.mockResolvedValue(conversationDetail);
+    getProjectLlmInstances.mockResolvedValue({
+      instances: [
+        { id: "inst-1", label: "Team Claude", provider: "claude", model: null, baseUrl: null, hasApiKey: true },
+        { id: "inst-2", label: "Local Ollama", provider: "ollama", model: "llama3.1", baseUrl: "http://localhost:11434", hasApiKey: false },
+      ],
+      defaultInstanceId: "inst-1",
+    });
+    postMessage.mockResolvedValue(undefined);
+    const user = userEvent.setup();
+    renderSection();
+
+    const item = await screen.findByText("Auth question");
+    await user.click(item);
+    await screen.findByText("how does auth work?");
+
+    await user.click(await screen.findByLabelText("AI model"));
+    await user.click(await screen.findByText("Local Ollama"));
+
+    const textbox = screen.getByPlaceholderText("Ask a question...");
+    await user.type(textbox, "and now?");
+    await user.click(screen.getByRole("button", { name: /send message/i }));
+
+    await waitFor(() =>
+      expect(postMessage).toHaveBeenCalledWith(projectId, "c-1", "and now?", expect.any(Object), "inst-2", undefined),
+    );
+  });
+
+  it("opens the graph view at the citation's file when its chip is clicked", async () => {
+    listConversations.mockResolvedValue([conversation]);
+    getConversation.mockResolvedValue({
+      ...conversationDetail,
+      messages: [
+        {
+          id: "m2",
+          role: "assistant",
+          content: "it works like this",
+          citations: [{ id: "hash-1", sourceType: "code", path: "src/auth.ts" }],
+          synthesized: true,
+          createdAt: "t2",
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    renderSection();
+
+    const item = await screen.findByText("Auth question");
+    await user.click(item);
+    await user.click(await screen.findByText("auth.ts"));
+
+    expect(routerPush).toHaveBeenCalledWith(`/dashboard/projects/${projectId}/graph?path=${encodeURIComponent("src/auth.ts")}`);
+  });
+
+  it("picks a citation via its chip's circle and includes it as pinnedCitationIds on the next send", async () => {
+    listConversations.mockResolvedValue([conversation]);
+    getConversation.mockResolvedValue({
+      ...conversationDetail,
+      messages: [
+        {
+          id: "m2",
+          role: "assistant",
+          content: "it works like this",
+          citations: [{ id: "hash-1", sourceType: "code", path: "src/auth.ts" }],
+          synthesized: true,
+          createdAt: "t2",
+        },
+      ],
+    });
+    postMessage.mockResolvedValue(undefined);
+    const user = userEvent.setup();
+    renderSection();
+
+    const item = await screen.findByText("Auth question");
+    await user.click(item);
+    await screen.findByText("it works like this");
+
+    await user.click(screen.getByLabelText("Add as reference for next message"));
+    expect(await screen.findByText("Referencing:")).toBeInTheDocument();
+
+    const textbox = screen.getByPlaceholderText("Ask a question...");
+    await user.type(textbox, "follow up");
+    await user.click(screen.getByRole("button", { name: /send message/i }));
+
+    await waitFor(() =>
+      expect(postMessage).toHaveBeenCalledWith(projectId, "c-1", "follow up", expect.any(Object), undefined, ["hash-1"]),
+    );
   });
 });
