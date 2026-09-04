@@ -394,14 +394,24 @@ CREATE TABLE IF NOT EXISTS notifications (
   user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   -- 'invitation' rows carry invitation_id and are rendered with Accept/
   -- Decline in the inbox; 'info' rows (the only kind before this feature)
-  -- are plain FYI, no action attached.
-  type TEXT NOT NULL DEFAULT 'info' CHECK (type IN ('info', 'invitation')),
+  -- are plain FYI, no action attached. 'leader_clarification' (added for
+  -- leader orchestration, apps/api/src/leader/) is also plain FYI today —
+  -- answering happens via PATCH .../leader/clarifications/:id/answer, not
+  -- an action attached to the notification itself.
+  type TEXT NOT NULL DEFAULT 'info' CHECK (type IN ('info', 'invitation', 'leader_clarification')),
   invitation_id UUID REFERENCES invitations(id) ON DELETE CASCADE,
   title TEXT NOT NULL,
   message TEXT NOT NULL,
   read BOOLEAN NOT NULL DEFAULT false,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- CREATE TABLE IF NOT EXISTS above is a no-op against an already-existing
+-- table, so an already-running database needs the widened CHECK applied
+-- retroactively too — same reasoning as every ADD COLUMN IF NOT EXISTS
+-- retrofit elsewhere in this file, just for a constraint instead of a column.
+ALTER TABLE notifications DROP CONSTRAINT IF EXISTS notifications_type_check;
+ALTER TABLE notifications ADD CONSTRAINT notifications_type_check
+  CHECK (type IN ('info', 'invitation', 'leader_clarification'));
 
 -- Real-time delivery: every insert publishes on notifications_channel so
 -- NotificationsGateway's dedicated LISTEN connection (apps/api/src/
@@ -672,7 +682,7 @@ CREATE TABLE IF NOT EXISTS slack_channel_projects (
 -- OAuth install completes (SlackService.linkIdentities), by matching Slack
 -- workspace members' emails against commit_trees.author_email — NOT joined
 -- against this app's own `users` table, since most git contributors never
--- sign into Aether at all. Only catches push-derived identities with a real
+-- sign into Pacer at all. Only catches push-derived identities with a real
 -- (non-noreply) email; PR/review-only contributors with no email on record
 -- stay unlinked — a named limitation, not a bug, see the Slack bot plan.
 CREATE TABLE IF NOT EXISTS slack_identity_links (
@@ -689,48 +699,186 @@ CREATE TABLE IF NOT EXISTS slack_identity_links (
 -- Bring-your-own-model (apps/api: llm-config module; packages/shared/src/llm)
 -- =========================================================================
 
--- One active synthesis-provider config per org (UNIQUE(org_id) — an org
--- picks one provider, not a library of saved-but-inactive ones). Absent for
--- an org entirely means "use the operator's env-based default" —
--- RetrievalService.synthesize() treats a missing row as no override, so
--- this table being empty is the same behavior as before this feature
--- existed. api_key_encrypted follows the same at-rest-encryption pattern as
--- slack_installations.bot_access_token_encrypted (packages/shared/src/
--- crypto/encryption.ts); null for providers that don't need one (e.g. an
--- unauthenticated local Ollama). base_url is required for ollama
--- (self-hosted, no fixed endpoint) and null for the 4 hosted SaaS providers.
+-- An org-owned library of named provider instances — not one-per-org
+-- anymore: an org can hold several (e.g. two Claude instances on two
+-- different team API keys, or a local Ollama instance alongside a hosted
+-- one), each independently grantable to specific projects. `label` is the
+-- org-chosen display name (e.g. "Team A Claude key"); `provider` is fixed
+-- at creation (switching providers means creating a new instance, not
+-- editing one in place — see LlmConfigService). An org with zero rows here
+-- means every project falls through to the operator's env-based default,
+-- same as before this feature existed. api_key_encrypted follows the same
+-- at-rest-encryption pattern as slack_installations.bot_access_token_encrypted
+-- (packages/shared/src/crypto/encryption.ts); null for providers that
+-- don't need one (e.g. an unauthenticated local Ollama). base_url is
+-- required for ollama (self-hosted, no fixed endpoint) and null for the 4
+-- hosted SaaS providers.
 CREATE TABLE IF NOT EXISTS llm_provider_configs (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   org_id UUID NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  label TEXT NOT NULL,
   provider TEXT NOT NULL CHECK (provider IN ('claude', 'gemini', 'openai', 'deepseek', 'ollama')),
   model TEXT,
   api_key_encrypted TEXT,
   base_url TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  UNIQUE (org_id)
-);
-
--- =========================================================================
--- Billing (apps/api: payment module, Razorpay)
--- =========================================================================
-
-CREATE TABLE IF NOT EXISTS subscriptions (
-  org_id UUID PRIMARY KEY REFERENCES orgs(id) ON DELETE CASCADE,
-  razorpay_customer_id TEXT,
-  status TEXT NOT NULL DEFAULT 'inactive'
-    CHECK (status IN ('inactive', 'active', 'past_due', 'cancelled')),
-  current_period_end TIMESTAMPTZ,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Per-instance, per-project, per-role access grants: an org admin decides
+-- which roles (from this org's role catalog — system or custom, org- or
+-- project-scoped, same `roles` table the RBAC system already uses) may use
+-- a given instance within a given project. No row for a (instance,
+-- project) pair means nobody in that project can select it — access is
+-- opt-in, not opt-out. Checked via RoleService.getEffectiveRoleIds, the
+-- same org-role/direct-project-role/team-granted-role union
+-- PermissionsGuard already computes for ordinary permission checks.
+CREATE TABLE IF NOT EXISTS llm_instance_grants (
+  instance_id UUID NOT NULL REFERENCES llm_provider_configs(id) ON DELETE CASCADE,
+  project_id UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  role_id UUID NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+  PRIMARY KEY (instance_id, project_id, role_id)
+);
+CREATE INDEX IF NOT EXISTS llm_instance_grants_project ON llm_instance_grants (project_id);
+
+-- The project's auto-selected instance: pre-filled in the chat picker and
+-- used outright by non-interactive paths that have no picker (Slack bot,
+-- worker docs-generation once implemented). LlmConfigService.setProjectDefault
+-- refuses to point this at an instance with no grant row for this project,
+-- so it can never default to something nobody here can actually use.
+-- ON DELETE SET NULL: deleting the instance just reverts the project to
+-- the platform default, same as never having configured BYOM.
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS default_llm_instance_id UUID REFERENCES llm_provider_configs(id) ON DELETE SET NULL;
+
+-- Leader orchestration (apps/api/src/leader/, docs Chapter 18): the
+-- project's designated coordinator instance. Distinct from
+-- default_llm_instance_id above (that's the chat default; this is the one
+-- that gets to coordinate the project's other granted instances and
+-- teammates) — both are independent nullable FKs to llm_provider_configs,
+-- deliberately not unified into one column. Same "must already hold a
+-- grant" validation as default_llm_instance_id (LeaderService.setLeaderInstance).
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS leader_llm_instance_id UUID REFERENCES llm_provider_configs(id) ON DELETE SET NULL;
+
+-- A leader's structured status/clarification exchange with exactly one
+-- other participant per row — never a shared scratchpad, never freeform
+-- instructions a follower's text could get the leader to execute. See
+-- docs Chapter 18's "Trust boundary: containing a corrupted follower"
+-- section for the full reasoning; this table is points 1 and 3 of that
+-- section made real (structured data only, append-only + attributable).
+CREATE TABLE IF NOT EXISTS leader_clarification_requests (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  project_id UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  leader_instance_id UUID NOT NULL REFERENCES llm_provider_configs(id) ON DELETE CASCADE,
+  -- exactly one of these two is set — a request always targets one participant
+  target_instance_id UUID REFERENCES llm_provider_configs(id) ON DELETE CASCADE,
+  target_user_id UUID REFERENCES users(id) ON DELETE CASCADE,
+  subject_task_id UUID REFERENCES tasks(id) ON DELETE SET NULL,
+  question TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'answered', 'expired')),
+  answer TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  answered_at TIMESTAMPTZ,
+  CHECK (num_nonnulls(target_instance_id, target_user_id) = 1)
+);
+CREATE INDEX IF NOT EXISTS leader_clarification_requests_project ON leader_clarification_requests (project_id);
+CREATE INDEX IF NOT EXISTS leader_clarification_requests_target_user ON leader_clarification_requests (target_user_id, status);
+
+-- =========================================================================
+-- Billing (apps/api: payment + billing modules, Razorpay)
+-- =========================================================================
+
+-- Global, code-adjacent catalog (like permissions — seeded here, not
+-- managed via an admin UI in this pass; adjust a row directly to change
+-- pricing/allowances, no code change needed). Each tier's price splits
+-- into a base ("everything else in the package," unlimited regardless of
+-- tier) and a token component (the bundled LLM allowance, priced at
+-- provider cost x markup) — the split is what lets the BYOM-discount
+-- subtract just the token half. razorpay_plan_id_byom is a SEPARATE
+-- Razorpay plan resource for the discounted price point: Razorpay
+-- subscriptions bind to one fixed amount per plan_id, so a per-org
+-- discount can't be applied to one shared plan_id at checkout time.
+CREATE TABLE IF NOT EXISTS plans (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  key TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  base_price_paise BIGINT NOT NULL,
+  token_price_paise BIGINT NOT NULL,
+  token_allowance BIGINT NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'INR',
+  razorpay_plan_id TEXT,
+  razorpay_plan_id_byom TEXT,
+  sort_order INT NOT NULL DEFAULT 0,
+  active BOOLEAN NOT NULL DEFAULT true
+);
+
+INSERT INTO plans (key, name, base_price_paise, token_price_paise, token_allowance, sort_order) VALUES
+  ('starter', 'Starter', 234900, 15000, 2000000, 1),
+  ('growth', 'Growth', 609900, 40000, 6000000, 2),
+  ('team', 'Team', 1149900, 100000, 15000000, 3)
+ON CONFLICT (key) DO NOTHING;
+
+-- One subscription per org. status='trialing' until
+-- trial_ends_at passes — enforced in application code (BillingService),
+-- not trusted to Razorpay's own trial-period semantics (unverified
+-- against a live account this pass). byom_discount=true means this org
+-- pays the base price only (token_allowance_used/credit draw-down both
+-- still apply — see token_usage_events.billed_from) since they're
+-- expected to answer queries with their own LLM key (apps/api/src/
+-- llm-config/) instead of the platform's bundled allowance.
+CREATE TABLE IF NOT EXISTS subscriptions (
+  org_id UUID PRIMARY KEY REFERENCES orgs(id) ON DELETE CASCADE,
+  plan_id UUID REFERENCES plans(id),
+  byom_discount BOOLEAN NOT NULL DEFAULT false,
+  razorpay_customer_id TEXT,
+  razorpay_subscription_id TEXT,
+  status TEXT NOT NULL DEFAULT 'trialing'
+    CHECK (status IN ('trialing', 'inactive', 'active', 'past_due', 'cancelled')),
+  trial_ends_at TIMESTAMPTZ,
+  current_period_start TIMESTAMPTZ,
+  current_period_end TIMESTAMPTZ,
+  token_allowance_used BIGINT NOT NULL DEFAULT 0,
+  credit_balance_cents BIGINT NOT NULL DEFAULT 0,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- One row per Razorpay order — both the recurring subscription's own
+-- charges (via webhook, no local order_id) and one-off pay-as-you-go
+-- credit top-ups (purpose='credit_topup', credit_cents populated) share
+-- this table; only credit_topup exists today, purpose is still a real
+-- column (not hardcoded) so a future purpose doesn't need a schema change.
 CREATE TABLE IF NOT EXISTS payments (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   org_id UUID NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  purpose TEXT NOT NULL DEFAULT 'credit_topup'
+    CHECK (purpose IN ('credit_topup')),
   razorpay_order_id TEXT NOT NULL,
   razorpay_payment_id TEXT,
   amount_paise BIGINT NOT NULL,
+  credit_cents BIGINT,
   currency TEXT NOT NULL DEFAULT 'INR',
   status TEXT NOT NULL DEFAULT 'created',
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Append-only ledger, one row per synthesis call that actually reached a
+-- provider (real or NFR-3.2-fallback calls never get here — nothing to
+-- meter for those). billed_from records which pool absorbed the cost:
+-- 'allowance' (drew down the plan's bundled tokens), 'credit' (prepaid
+-- wallet, either overage past the allowance or a byom_discount org's
+-- entire usage), 'byom_unmetered' (reserved — not currently produced,
+-- since a byom_discount subscription still meters via credits per the
+-- design's self-correcting-pricing rationale; kept as a distinct value
+-- in case a genuinely-unmetered path is ever added deliberately, rather
+-- than silently reusing 'credit' for a different meaning later).
+CREATE TABLE IF NOT EXISTS token_usage_events (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  org_id UUID NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  project_id UUID REFERENCES projects(id) ON DELETE SET NULL,
+  provider TEXT NOT NULL,
+  input_tokens BIGINT NOT NULL,
+  output_tokens BIGINT NOT NULL,
+  billed_from TEXT NOT NULL CHECK (billed_from IN ('allowance', 'credit', 'byom_unmetered')),
+  cost_paise BIGINT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS token_usage_events_org_created ON token_usage_events (org_id, created_at);

@@ -6,6 +6,7 @@ import { SHARED_CRYPTO, createSharedCryptoGateway } from '../common/shared-crypt
 
 @Module({
   controllers: [SlackIntegrationController, SlackWebhookController],
-  providers: [SlackService, { provide: SHARED_CRYPTO, useFactory: createSharedCryptoGateway }]
+  providers: [SlackService, { provide: SHARED_CRYPTO, useFactory: createSharedCryptoGateway }],
+  exports: [SlackService]
 })
 export class SlackModule {}

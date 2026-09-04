@@ -315,6 +315,66 @@ export class SlackService {
     await this.slackQueryQueue.add('slack-query', job, { jobId: eventId });
   }
 
+  /**
+   * Best-effort DM to a specific Pacer user — used by the leader-
+   * orchestration module (apps/api/src/leader/) to notify a human of a
+   * clarification request. Never throws: Slack is a supplementary channel
+   * here, the in-app notification (LeaderService) is the source of truth
+   * regardless of whether this succeeds. Resolution reuses
+   * slack_identity_links (populated by linkIdentities above from git commit
+   * emails, not this app's own account emails) matched against the target
+   * user's `users.email` — the same caveat linkIdentities' own docstring
+   * already names: only a real signal when a user's login email happens to
+   * match their git commit email. No new, parallel resolution table.
+   */
+  async sendDirectMessage(orgId: string, targetUserId: string, text: string): Promise<{ ok: boolean }> {
+    try {
+      const installationResult = await this.pool.query<{ bot_access_token_encrypted: string }>(
+        `SELECT bot_access_token_encrypted FROM slack_installations WHERE org_id = $1 ORDER BY created_at DESC LIMIT 1`,
+        [orgId]
+      );
+      const encryptedToken = installationResult.rows[0]?.bot_access_token_encrypted;
+      if (!encryptedToken) {
+        return { ok: false };
+      }
+
+      const linkResult = await this.pool.query<{ slack_user_id: string }>(
+        `SELECT sil.slack_user_id
+           FROM slack_identity_links sil
+           JOIN users u ON u.email = sil.git_author_email
+          WHERE sil.org_id = $1 AND u.id = $2
+          LIMIT 1`,
+        [orgId, targetUserId]
+      );
+      const slackUserId = linkResult.rows[0]?.slack_user_id;
+      if (!slackUserId) {
+        return { ok: false };
+      }
+
+      const botToken = this.crypto.decrypt(encryptedToken);
+      const openResponse = await fetch('https://slack.com/api/conversations.open', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${botToken}`, 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({ users: slackUserId })
+      });
+      const openData = (await openResponse.json()) as { ok: boolean; channel?: { id: string } };
+      if (!openData.ok || !openData.channel?.id) {
+        return { ok: false };
+      }
+
+      const postResponse = await fetch('https://slack.com/api/chat.postMessage', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${botToken}`, 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({ channel: openData.channel.id, text })
+      });
+      const postData = (await postResponse.json()) as { ok: boolean };
+      return { ok: postData.ok };
+    } catch (err) {
+      console.error('[slack] sendDirectMessage failed', err);
+      return { ok: false };
+    }
+  }
+
   private async claimEvent(eventId: string): Promise<boolean> {
     const result = await this.pool.query(
       `INSERT INTO ingestion_idempotency (delivery_id, idempotency_key, source, status, claimed_at)

@@ -18,9 +18,11 @@ import { RetrievalModule } from './retrieval/retrieval.module';
 import { ConversationModule } from './conversation/conversation.module';
 import { SlackModule } from './slack/slack.module';
 import { LlmConfigModule } from './llm-config/llm-config.module';
+import { BillingModule } from './billing/billing.module';
 import { TeamModule } from './team/team.module';
 import { InvitationModule } from './invitation/invitation.module';
 import { RoleModule } from './role/role.module';
+import { LeaderModule } from './leader/leader.module';
 import { NestModule } from '@nestjs/common';
 
 @Module({
@@ -42,9 +44,11 @@ import { NestModule } from '@nestjs/common';
     ConversationModule,
     SlackModule,
     LlmConfigModule,
+    BillingModule,
     TeamModule,
     InvitationModule,
     RoleModule,
+    LeaderModule,
   ],
   controllers: [AppController],
   providers: [AppService],

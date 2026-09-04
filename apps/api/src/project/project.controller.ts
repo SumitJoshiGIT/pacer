@@ -14,6 +14,8 @@ import { JwtAuthGuard, requireUserId, type AuthenticatedRequest } from '../auth/
 import { PermissionsGuard } from '../common/authorization/permissions.guard';
 import { RequirePermission } from '../common/authorization/permissions.decorator';
 import { RoleService } from '../role/role.service';
+import { LlmConfigService } from '../llm-config/llm-config.service';
+import { SetProjectDefaultDto } from '../llm-config/dto/set-project-default.dto';
 import { CreateProjectDto } from './dto/create-project.dto';
 import { FindProjectsQueryDto } from './dto/find-projects-query.dto';
 import { GrantProjectTeamDto } from './dto/grant-project-team.dto';
@@ -28,6 +30,7 @@ export class ProjectController {
   constructor(
     private readonly projectService: ProjectService,
     private readonly roleService: RoleService,
+    private readonly llmConfigService: LlmConfigService,
   ) {}
 
   @Get()
@@ -147,5 +150,29 @@ export class ProjectController {
   @Delete(':projectId/teams/:teamId')
   revokeTeam(@Param('projectId') projectId: string, @Param('teamId') teamId: string) {
     return this.projectService.revokeTeam(projectId, teamId);
+  }
+
+  // 'project' source resolves org:ai:manage against this project's own
+  // org (via projects.org_id), so there's no separate :orgId param needed
+  // here despite the permission being org-scoped — same as every other
+  // project-nested route above.
+  @RequirePermission('org:ai:manage', 'project')
+  @Patch(':projectId/llm-default')
+  async setLlmDefault(@Param('projectId') projectId: string, @Body() dto: SetProjectDefaultDto) {
+    const project = await this.projectService.findOne(projectId);
+    await this.llmConfigService.setProjectDefault(project.orgId, projectId, dto.instanceId);
+    return { instanceId: dto.instanceId };
+  }
+
+  // Self-serve — no @RequirePermission beyond the implicit project:read
+  // floor every route on this controller already needs to reach a
+  // project's data: it only ever returns what the calling user's own
+  // effective roles already grant them in this project, same "you can
+  // always ask about your own capabilities" reasoning as myPermissions()
+  // above. Powers the chat picker (project-chat-section.tsx).
+  @RequirePermission('project:read', 'project')
+  @Get(':projectId/llm-instances')
+  async listLlmInstances(@Param('projectId') projectId: string, @Req() req: AuthenticatedRequest) {
+    return this.llmConfigService.resolveAccessibleInstances(requireUserId(req), projectId);
   }
 }
