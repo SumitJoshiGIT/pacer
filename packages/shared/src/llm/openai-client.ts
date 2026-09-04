@@ -3,10 +3,12 @@ import type { APIError } from "openai";
 import {
   DEFAULT_CITATION_INSTRUCTIONS,
   runWithFallback,
+  createDeferred,
   type SynthesizeAnswerInput,
   type SynthesizeAnswerResult,
   type GenerateDocsSynthesisInput,
-  type GenerateDocsSynthesisResult
+  type GenerateDocsSynthesisResult,
+  type TokenUsage
 } from "./shared.js";
 import type { ProviderConfig } from "./provider.js";
 
@@ -52,14 +54,25 @@ function isOpenAIError(err: unknown): boolean {
 }
 
 async function* textDeltasFrom(
-  stream: AsyncIterable<OpenAI.Chat.Completions.ChatCompletionChunk>
+  stream: AsyncIterable<OpenAI.Chat.Completions.ChatCompletionChunk>,
+  resolveUsage: (usage: TokenUsage) => void
 ): AsyncIterable<string> {
+  // Only the final chunk (requested via stream_options.include_usage
+  // below) carries a non-null `usage` — every other chunk's is null. That
+  // final chunk also has an empty `choices` array, which the existing
+  // `chunk.choices[0]?.delta?.content` guard already handles safely (no
+  // spurious yield).
+  let usage: TokenUsage = { inputTokens: 0, outputTokens: 0 };
   for await (const chunk of stream) {
     const delta = chunk.choices[0]?.delta?.content;
     if (delta) {
       yield delta;
     }
+    if (chunk.usage) {
+      usage = { inputTokens: chunk.usage.prompt_tokens, outputTokens: chunk.usage.completion_tokens };
+    }
   }
+  resolveUsage(usage);
 }
 
 /**
@@ -72,6 +85,7 @@ async function* textDeltasFrom(
  * call this pass (no API key in this environment).
  */
 export async function synthesizeAnswer(input: SynthesizeAnswerInput, config?: ProviderConfig): Promise<SynthesizeAnswerResult> {
+  const { promise: usage, resolve: resolveUsage } = createDeferred<TokenUsage>();
   const result = await runWithFallback(async () => {
     const openai = await getOpenAIClient(config);
     const stream = await openai.chat.completions.create({
@@ -79,18 +93,19 @@ export async function synthesizeAnswer(input: SynthesizeAnswerInput, config?: Pr
       max_completion_tokens: 1024,
       reasoning_effort: "low",
       stream: true,
+      stream_options: { include_usage: true },
       messages: [
         { role: "system", content: input.citationInstructions ?? DEFAULT_CITATION_INSTRUCTIONS },
         { role: "user", content: `${input.context}\n\nQuestion: ${input.question}` }
       ]
     });
-    return textDeltasFrom(stream);
+    return textDeltasFrom(stream, resolveUsage);
   }, isOpenAIError);
 
   if (!result.ok) {
     return result;
   }
-  return { ok: true, stream: result.value };
+  return { ok: true, stream: result.value, usage };
 }
 
 export async function generateDocsSynthesis(input: GenerateDocsSynthesisInput, config?: ProviderConfig): Promise<GenerateDocsSynthesisResult> {
@@ -107,11 +122,15 @@ export async function generateDocsSynthesis(input: GenerateDocsSynthesisInput, c
     if (!text) {
       throw new Error("OpenAI response contained no text");
     }
-    return text;
+    const usage: TokenUsage = {
+      inputTokens: response.usage?.prompt_tokens ?? 0,
+      outputTokens: response.usage?.completion_tokens ?? 0
+    };
+    return { text, usage };
   }, isOpenAIError);
 
   if (!result.ok) {
     return result;
   }
-  return { ok: true, text: result.value };
+  return { ok: true, text: result.value.text, usage: result.value.usage };
 }

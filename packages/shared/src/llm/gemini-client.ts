@@ -2,12 +2,23 @@ import type { GoogleGenAI, ApiError } from "@google/genai";
 import {
   DEFAULT_CITATION_INSTRUCTIONS,
   runWithFallback,
+  createDeferred,
   type SynthesizeAnswerInput,
   type SynthesizeAnswerResult,
   type GenerateDocsSynthesisInput,
-  type GenerateDocsSynthesisResult
+  type GenerateDocsSynthesisResult,
+  type TokenUsage
 } from "./shared.js";
 import type { ProviderConfig } from "./provider.js";
+
+// The subset of GenerateContentResponse's usageMetadata this file reads —
+// structural, not the SDK's own type name, so this file doesn't need to
+// import the concrete GenerateContentResponseUsageMetadata class just to
+// annotate a chunk parameter.
+interface UsageMetadataLike {
+  promptTokenCount?: number;
+  candidatesTokenCount?: number;
+}
 
 let client: GoogleGenAI | undefined;
 let ApiErrorCtor: typeof ApiError | undefined;
@@ -56,12 +67,24 @@ function isGeminiError(err: unknown): boolean {
   return ApiErrorCtor !== undefined && err instanceof ApiErrorCtor;
 }
 
-async function* textDeltasFrom(stream: AsyncIterable<{ text?: string }>): AsyncIterable<string> {
+async function* textDeltasFrom(
+  stream: AsyncIterable<{ text?: string; usageMetadata?: UsageMetadataLike }>,
+  resolveUsage: (usage: TokenUsage) => void
+): AsyncIterable<string> {
+  // usageMetadata's presence per-chunk is documented as inconsistent across
+  // models/versions (sometimes only the final chunk, sometimes a running
+  // total on every chunk) — keep overwriting with whatever was last seen,
+  // which converges to the final/total value either way.
+  let latest: UsageMetadataLike | undefined;
   for await (const chunk of stream) {
     if (chunk.text) {
       yield chunk.text;
     }
+    if (chunk.usageMetadata) {
+      latest = chunk.usageMetadata;
+    }
   }
+  resolveUsage({ inputTokens: latest?.promptTokenCount ?? 0, outputTokens: latest?.candidatesTokenCount ?? 0 });
 }
 
 /**
@@ -76,6 +99,7 @@ async function* textDeltasFrom(stream: AsyncIterable<{ text?: string }>): AsyncI
  * doesn't build.
  */
 export async function synthesizeAnswer(input: SynthesizeAnswerInput, config?: ProviderConfig): Promise<SynthesizeAnswerResult> {
+  const { promise: usage, resolve: resolveUsage } = createDeferred<TokenUsage>();
   const result = await runWithFallback(async () => {
     const gemini = await getGeminiClient(config);
     const stream = await gemini.models.generateContentStream({
@@ -86,13 +110,13 @@ export async function synthesizeAnswer(input: SynthesizeAnswerInput, config?: Pr
         maxOutputTokens: 1024
       }
     });
-    return textDeltasFrom(stream);
+    return textDeltasFrom(stream, resolveUsage);
   }, isGeminiError);
 
   if (!result.ok) {
     return result;
   }
-  return { ok: true, stream: result.value };
+  return { ok: true, stream: result.value, usage };
 }
 
 export async function generateDocsSynthesis(input: GenerateDocsSynthesisInput, config?: ProviderConfig): Promise<GenerateDocsSynthesisResult> {
@@ -107,11 +131,15 @@ export async function generateDocsSynthesis(input: GenerateDocsSynthesisInput, c
     if (!response.text) {
       throw new Error("Gemini response contained no text");
     }
-    return response.text;
+    const usage: TokenUsage = {
+      inputTokens: response.usageMetadata?.promptTokenCount ?? 0,
+      outputTokens: response.usageMetadata?.candidatesTokenCount ?? 0
+    };
+    return { text: response.text, usage };
   }, isGeminiError);
 
   if (!result.ok) {
     return result;
   }
-  return { ok: true, text: result.value };
+  return { ok: true, text: result.value.text, usage: result.value.usage };
 }

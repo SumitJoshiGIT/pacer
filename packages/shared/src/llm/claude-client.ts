@@ -2,10 +2,12 @@ import type Anthropic from "@anthropic-ai/sdk";
 import {
   DEFAULT_CITATION_INSTRUCTIONS,
   runWithFallback,
+  createDeferred,
   type SynthesizeAnswerInput,
   type SynthesizeAnswerResult,
   type GenerateDocsSynthesisInput,
-  type GenerateDocsSynthesisResult
+  type GenerateDocsSynthesisResult,
+  type TokenUsage
 } from "./shared.js";
 import type { ProviderConfig } from "./provider.js";
 
@@ -64,16 +66,27 @@ function isClaudeError(err: unknown): boolean {
   return AnthropicCtor !== undefined && err instanceof AnthropicCtor.APIError;
 }
 
-// Typed against MessageStreamEvent (re-exported off Anthropic) rather than
-// the MessageStream class itself — that class lives at a lib/ subpath and
-// isn't re-exported off the top-level Anthropic namespace, but it does
-// implement AsyncIterable<MessageStreamEvent>, which is all this needs.
-async function* textDeltasFrom(stream: AsyncIterable<Anthropic.MessageStreamEvent>): AsyncIterable<string> {
+// Structural type, not the concrete MessageStream class — that class lives
+// at a lib/ subpath and isn't re-exported off the top-level Anthropic
+// namespace (see the SDK's own package.json exports map). This captures
+// exactly the two members used below: async iteration over events, and
+// finalMessage() for the accumulated usage once the stream completes.
+type MessageStreamLike = AsyncIterable<Anthropic.MessageStreamEvent> & {
+  finalMessage(): Promise<{ usage: { input_tokens: number; output_tokens: number } }>;
+};
+
+async function* textDeltasFrom(stream: MessageStreamLike, resolveUsage: (usage: TokenUsage) => void): AsyncIterable<string> {
   for await (const event of stream) {
     if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
       yield event.delta.text;
     }
   }
+  // finalMessage() resolves once the stream is fully drained regardless of
+  // consumption method — safe to call only after the loop above completes
+  // naturally (not from outside this generator, where only the generator
+  // itself, not the raw stream, survives at the call site).
+  const final = await stream.finalMessage();
+  resolveUsage({ inputTokens: final.usage.input_tokens, outputTokens: final.usage.output_tokens });
 }
 
 /**
@@ -91,6 +104,7 @@ async function* textDeltasFrom(stream: AsyncIterable<Anthropic.MessageStreamEven
  * — true of every provider client in this directory, not just this one.
  */
 export async function synthesizeAnswer(input: SynthesizeAnswerInput, config?: ProviderConfig): Promise<SynthesizeAnswerResult> {
+  const { promise: usage, resolve: resolveUsage } = createDeferred<TokenUsage>();
   const result = await runWithFallback(async () => {
     const anthropic = await getClaudeClient(config);
     const stream = anthropic.messages.stream({
@@ -111,13 +125,13 @@ export async function synthesizeAnswer(input: SynthesizeAnswerInput, config?: Pr
       ],
       messages: [{ role: "user", content: `${input.context}\n\nQuestion: ${input.question}` }]
     });
-    return textDeltasFrom(stream);
+    return textDeltasFrom(stream, resolveUsage);
   }, isClaudeError);
 
   if (!result.ok) {
     return result;
   }
-  return { ok: true, stream: result.value };
+  return { ok: true, stream: result.value, usage };
 }
 
 /**
@@ -140,11 +154,12 @@ export async function generateDocsSynthesis(input: GenerateDocsSynthesisInput, c
     if (!textBlock || textBlock.type !== "text") {
       throw new Error("Claude response contained no text block");
     }
-    return textBlock.text;
+    const usage: TokenUsage = { inputTokens: response.usage.input_tokens, outputTokens: response.usage.output_tokens };
+    return { text: textBlock.text, usage };
   }, isClaudeError);
 
   if (!result.ok) {
     return result;
   }
-  return { ok: true, text: result.value };
+  return { ok: true, text: result.value.text, usage: result.value.usage };
 }

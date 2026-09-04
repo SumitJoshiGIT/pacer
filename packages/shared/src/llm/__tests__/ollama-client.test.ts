@@ -86,14 +86,49 @@ describe("ollama-client", () => {
     expect(initWithKey.headers.Authorization).toBe("Bearer secret");
   });
 
-  it("generateDocsSynthesis returns non-streamed JSON content", async () => {
+  it("generateDocsSynthesis returns non-streamed JSON content and usage", async () => {
     (fetch as ReturnType<typeof vi.fn>).mockResolvedValue(
-      new Response(JSON.stringify({ message: { content: "the docs" }, done: true }), { status: 200 })
+      new Response(
+        JSON.stringify({ message: { content: "the docs" }, done: true, prompt_eval_count: 50, eval_count: 20 }),
+        { status: 200 }
+      )
     );
 
     const result = await generateDocsSynthesis({ prompt: "summarize", context: "ctx" }, config);
 
-    expect(result).toEqual({ ok: true, text: "the docs" });
+    expect(result).toEqual({ ok: true, text: "the docs", usage: { inputTokens: 50, outputTokens: 20 } });
+  });
+
+  it("resolves usage from prompt_eval_count/eval_count on the done chunk", async () => {
+    const lines = [
+      JSON.stringify({ message: { content: "Hello" }, done: false }),
+      JSON.stringify({ message: { content: "" }, done: true, prompt_eval_count: 12, eval_count: 34 })
+    ];
+    (fetch as ReturnType<typeof vi.fn>).mockResolvedValue(new Response(ndjsonStream(lines), { status: 200 }));
+
+    const result = await synthesizeAnswer({ question: "hi", context: "ctx" }, config);
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      await collect(result.stream);
+      await expect(result.usage).resolves.toEqual({ inputTokens: 12, outputTokens: 34 });
+    }
+  });
+
+  it("resolves usage as zeroed (not a throw) when the done chunk carries no token counts", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const lines = [JSON.stringify({ message: { content: "Hello" }, done: true })];
+    (fetch as ReturnType<typeof vi.fn>).mockResolvedValue(new Response(ndjsonStream(lines), { status: 200 }));
+
+    const result = await synthesizeAnswer({ question: "hi", context: "ctx" }, config);
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      await collect(result.stream);
+      await expect(result.usage).resolves.toEqual({ inputTokens: 0, outputTokens: 0 });
+    }
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("stream completed with no prompt_eval_count"));
+    warnSpy.mockRestore();
   });
 
   it("falls back to llm_unavailable when no baseUrl is configured at all", async () => {

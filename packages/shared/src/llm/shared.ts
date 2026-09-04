@@ -6,8 +6,19 @@ export interface SynthesizeAnswerInput {
   citationInstructions?: string;
 }
 
+/** Real per-provider token counts — the billing package's checkQuota/recordUsage meter against this, not an estimate. */
+export interface TokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+}
+
 export type SynthesizeAnswerResult =
-  | { ok: true; stream: AsyncIterable<string> }
+  // usage resolves once the stream is fully drained (each client's own
+  // generator populates it as a side effect of iterating to completion) —
+  // never resolves if the caller abandons the stream early (e.g. a
+  // mid-stream provider failure); callers that need it should race/catch
+  // rather than await it unconditionally.
+  | { ok: true; stream: AsyncIterable<string>; usage: Promise<TokenUsage> }
   | { ok: false; reason: "llm_unavailable" };
 
 export interface GenerateDocsSynthesisInput {
@@ -17,15 +28,26 @@ export interface GenerateDocsSynthesisInput {
   context: string;
 }
 
-export type GenerateDocsSynthesisResult = { ok: true; text: string } | { ok: false; reason: "llm_unavailable" };
+export type GenerateDocsSynthesisResult =
+  | { ok: true; text: string; usage: TokenUsage }
+  | { ok: false; reason: "llm_unavailable" };
 
-export const DEFAULT_CITATION_INSTRUCTIONS = `You are Aether's codebase assistant. Answer the user's question using only
+export const DEFAULT_CITATION_INSTRUCTIONS = `You are Pacer's codebase assistant. Answer the user's question using only
 the provided context (code excerpts, PR/issue/comment text, graph
 relationships). Every factual claim must cite the embedding_id or node_hash
 it came from, in the form [source: <id>]. If the context doesn't contain
 enough information to answer, say so plainly instead of guessing.`;
 
 type FallbackResult<T> = { ok: true; value: T } | { ok: false; reason: "llm_unavailable" };
+
+/** A promise plus its own resolver, exposed together — lets each provider client's streaming generator populate `usage` as a side effect of iterating to completion, without restructuring the generator into something that returns a value. */
+export function createDeferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
 
 /**
  * The NFR-3.2 contract in one place, shared by every provider client: "On

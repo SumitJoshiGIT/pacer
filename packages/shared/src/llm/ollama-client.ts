@@ -1,10 +1,12 @@
 import {
   DEFAULT_CITATION_INSTRUCTIONS,
   runWithFallback,
+  createDeferred,
   type SynthesizeAnswerInput,
   type SynthesizeAnswerResult,
   type GenerateDocsSynthesisInput,
-  type GenerateDocsSynthesisResult
+  type GenerateDocsSynthesisResult,
+  type TokenUsage
 } from "./shared.js";
 import type { ProviderConfig } from "./provider.js";
 
@@ -82,12 +84,19 @@ async function requestChat(
 interface OllamaChatChunk {
   message?: { content?: string };
   done?: boolean;
+  // Ollama's own generation-stats fields on the final (done:true) line —
+  // prompt_eval_count/eval_count are its input/output token-count
+  // equivalents per Ollama's public API docs. UNVERIFIED against a live
+  // instance in this pass (no bundled SDK/types to check locally) — warn
+  // loudly rather than silently under-billing if they never show up.
+  prompt_eval_count?: number;
+  eval_count?: number;
 }
 
 // Ollama's native streaming response is newline-delimited JSON, not SSE
 // (contrast apps/web/lib/sse-client.ts's `\n\n`-delimited frame parser) —
 // one JSON object per line, no "data: " prefix, no event names.
-async function* textDeltasFrom(response: Response): AsyncIterable<string> {
+async function* textDeltasFrom(response: Response, resolveUsage: (usage: TokenUsage) => void): AsyncIterable<string> {
   const body = response.body;
   if (!body) {
     throw new OllamaError("Ollama response had no body");
@@ -95,6 +104,13 @@ async function* textDeltasFrom(response: Response): AsyncIterable<string> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  let usage: TokenUsage | undefined;
+
+  function captureUsage(chunk: OllamaChatChunk): void {
+    if (chunk.done && (chunk.prompt_eval_count !== undefined || chunk.eval_count !== undefined)) {
+      usage = { inputTokens: chunk.prompt_eval_count ?? 0, outputTokens: chunk.eval_count ?? 0 };
+    }
+  }
 
   try {
     while (true) {
@@ -111,6 +127,7 @@ async function* textDeltasFrom(response: Response): AsyncIterable<string> {
         if (chunk.message?.content) {
           yield chunk.message.content;
         }
+        captureUsage(chunk);
       }
     }
     const trailing = buffer.trim();
@@ -119,13 +136,20 @@ async function* textDeltasFrom(response: Response): AsyncIterable<string> {
       if (chunk.message?.content) {
         yield chunk.message.content;
       }
+      captureUsage(chunk);
     }
   } finally {
     reader.releaseLock();
   }
+
+  if (!usage) {
+    console.warn("[ollama-client] stream completed with no prompt_eval_count/eval_count on its done chunk — this call is unmetered");
+  }
+  resolveUsage(usage ?? { inputTokens: 0, outputTokens: 0 });
 }
 
 export async function synthesizeAnswer(input: SynthesizeAnswerInput, config?: ProviderConfig): Promise<SynthesizeAnswerResult> {
+  const { promise: usage, resolve: resolveUsage } = createDeferred<TokenUsage>();
   const result = await runWithFallback(async () => {
     const response = await requestChat(
       config,
@@ -136,13 +160,13 @@ export async function synthesizeAnswer(input: SynthesizeAnswerInput, config?: Pr
       ],
       true
     );
-    return textDeltasFrom(response);
+    return textDeltasFrom(response, resolveUsage);
   }, isOllamaError);
 
   if (!result.ok) {
     return result;
   }
-  return { ok: true, stream: result.value };
+  return { ok: true, stream: result.value, usage };
 }
 
 export async function generateDocsSynthesis(input: GenerateDocsSynthesisInput, config?: ProviderConfig): Promise<GenerateDocsSynthesisResult> {
@@ -158,11 +182,12 @@ export async function generateDocsSynthesis(input: GenerateDocsSynthesisInput, c
     if (!text) {
       throw new OllamaError("Ollama response contained no text");
     }
-    return text;
+    const usage: TokenUsage = { inputTokens: body.prompt_eval_count ?? 0, outputTokens: body.eval_count ?? 0 };
+    return { text, usage };
   }, isOllamaError);
 
   if (!result.ok) {
     return result;
   }
-  return { ok: true, text: result.value };
+  return { ok: true, text: result.value.text, usage: result.value.usage };
 }

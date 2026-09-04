@@ -9,7 +9,8 @@ export type {
   SynthesizeAnswerInput,
   SynthesizeAnswerResult,
   GenerateDocsSynthesisInput,
-  GenerateDocsSynthesisResult
+  GenerateDocsSynthesisResult,
+  TokenUsage
 } from "./shared.js";
 
 export type LlmProviderName = "claude" | "gemini" | "openai" | "deepseek" | "ollama";

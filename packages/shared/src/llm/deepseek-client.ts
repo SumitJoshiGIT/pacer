@@ -3,10 +3,12 @@ import type { APIError } from "openai";
 import {
   DEFAULT_CITATION_INSTRUCTIONS,
   runWithFallback,
+  createDeferred,
   type SynthesizeAnswerInput,
   type SynthesizeAnswerResult,
   type GenerateDocsSynthesisInput,
-  type GenerateDocsSynthesisResult
+  type GenerateDocsSynthesisResult,
+  type TokenUsage
 } from "./shared.js";
 import type { ProviderConfig } from "./provider.js";
 
@@ -60,14 +62,30 @@ function isDeepSeekError(err: unknown): boolean {
 }
 
 async function* textDeltasFrom(
-  stream: AsyncIterable<OpenAI.Chat.Completions.ChatCompletionChunk>
+  stream: AsyncIterable<OpenAI.Chat.Completions.ChatCompletionChunk>,
+  resolveUsage: (usage: TokenUsage) => void
 ): AsyncIterable<string> {
+  // stream_options.include_usage is requested below on the same TS surface
+  // OpenAI's SDK exposes, but whether DeepSeek's server actually honors it
+  // is UNVERIFIED (no live DeepSeek key in this environment) — matches
+  // this file's own existing convention of flagging vendor divergences
+  // rather than assuming OpenAI-compatible means byte-identical behavior.
+  // Warn loudly if it's never populated, so silent under-billing has a
+  // visible signal instead of quietly happening forever.
+  let usage: TokenUsage | undefined;
   for await (const chunk of stream) {
     const delta = chunk.choices[0]?.delta?.content;
     if (delta) {
       yield delta;
     }
+    if (chunk.usage) {
+      usage = { inputTokens: chunk.usage.prompt_tokens, outputTokens: chunk.usage.completion_tokens };
+    }
   }
+  if (!usage) {
+    console.warn("[deepseek-client] stream completed with no usage chunk — DeepSeek may not honor stream_options.include_usage; this call is unmetered");
+  }
+  resolveUsage(usage ?? { inputTokens: 0, outputTokens: 0 });
 }
 
 /**
@@ -75,24 +93,26 @@ async function* textDeltasFrom(
  * shared NFR-3.2 contract and its KNOWN LIMITATION note (applies here too).
  */
 export async function synthesizeAnswer(input: SynthesizeAnswerInput, config?: ProviderConfig): Promise<SynthesizeAnswerResult> {
+  const { promise: usage, resolve: resolveUsage } = createDeferred<TokenUsage>();
   const result = await runWithFallback(async () => {
     const deepseek = await getDeepSeekClient(config);
     const stream = await deepseek.chat.completions.create({
       model: getRetrievalModel(config),
       max_tokens: 1024,
       stream: true,
+      stream_options: { include_usage: true },
       messages: [
         { role: "system", content: input.citationInstructions ?? DEFAULT_CITATION_INSTRUCTIONS },
         { role: "user", content: `${input.context}\n\nQuestion: ${input.question}` }
       ]
     });
-    return textDeltasFrom(stream);
+    return textDeltasFrom(stream, resolveUsage);
   }, isDeepSeekError);
 
   if (!result.ok) {
     return result;
   }
-  return { ok: true, stream: result.value };
+  return { ok: true, stream: result.value, usage };
 }
 
 export async function generateDocsSynthesis(input: GenerateDocsSynthesisInput, config?: ProviderConfig): Promise<GenerateDocsSynthesisResult> {
@@ -108,11 +128,15 @@ export async function generateDocsSynthesis(input: GenerateDocsSynthesisInput, c
     if (!text) {
       throw new Error("DeepSeek response contained no text");
     }
-    return text;
+    const usage: TokenUsage = {
+      inputTokens: response.usage?.prompt_tokens ?? 0,
+      outputTokens: response.usage?.completion_tokens ?? 0
+    };
+    return { text, usage };
   }, isDeepSeekError);
 
   if (!result.ok) {
     return result;
   }
-  return { ok: true, text: result.value };
+  return { ok: true, text: result.value.text, usage: result.value.usage };
 }
