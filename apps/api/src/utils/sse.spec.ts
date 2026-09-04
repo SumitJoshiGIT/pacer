@@ -52,7 +52,13 @@ describe('streamSynthesizeOutcome', () => {
       yield ' world';
     }
     const { res, writes } = makeFakeResponse();
-    const outcome: SynthesizeOutcome = { synthesized: true, stream: stream(), citations: [{ id: 'e1', sourceType: 'pr' }] };
+    const outcome: SynthesizeOutcome = {
+      synthesized: true,
+      stream: stream(),
+      citations: [{ id: 'e1', sourceType: 'pr' }],
+      usage: Promise.resolve({ inputTokens: 0, outputTokens: 0 }),
+      provider: 'gemini',
+    };
 
     const result = await streamSynthesizeOutcome(res, outcome);
 
@@ -70,7 +76,13 @@ describe('streamSynthesizeOutcome', () => {
       throw new Error('mid-stream failure');
     }
     const { res, writes } = makeFakeResponse();
-    const outcome: SynthesizeOutcome = { synthesized: true, stream: failingStream(), citations: [] };
+    const outcome: SynthesizeOutcome = {
+      synthesized: true,
+      stream: failingStream(),
+      citations: [],
+      usage: Promise.resolve({ inputTokens: 0, outputTokens: 0 }),
+      provider: 'gemini',
+    };
 
     const result = await streamSynthesizeOutcome(res, outcome);
 

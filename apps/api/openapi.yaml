@@ -30,6 +30,7 @@ tags:
   - name: Reports
   - name: Notifications
   - name: Payments
+  - name: Billing
   - name: Retrieval
   - name: Slack
   - name: Conversations
@@ -1449,6 +1450,218 @@ paths:
                   removed:
                     type: boolean
 
+  /plans:
+    get:
+      tags: [Billing]
+      summary: List the platform's price tiers
+      description: >
+        Global catalog, not org-scoped — every org sees the same plans, so
+        this only requires authentication, not an org permission.
+        totalPricePaise is basePricePaise + tokenPricePaise; the BYOM
+        discount (subscriptions.byomDiscount) bills basePricePaise only and
+        grants no token allowance, on the same plan row.
+      responses:
+        '200':
+          description: Active plans, ordered by sort_order
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PlanSummary'
+
+  /orgs/{orgId}/billing:
+    get:
+      tags: [Billing]
+      summary: Get this org's subscription, trial, and wallet state
+      description: >
+        Composite read for the billing tab's initial load. status is
+        computed with a lazy trialing->active flip (comparing trial_ends_at
+        to now()) on every read — no cron job. planId/planKey/planName/
+        currency are null when the org has never started a trial or
+        subscription. When byomDiscount is true, tokenAllowance is reported
+        as 0 regardless of the plan's normal allowance, since a
+        BYOM-discounted subscription draws all usage from
+        creditBalanceCents instead. Requires org:billing:read.
+      parameters:
+        - $ref: '#/components/parameters/OrgId'
+      responses:
+        '200':
+          description: Current subscription summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionSummary'
+  /orgs/{orgId}/billing/trial:
+    post:
+      tags: [Billing]
+      summary: Start this org's 1-week free trial on a chosen plan
+      description: >
+        Creates a Razorpay subscription (lazily creating the Razorpay Plan
+        resource for this tier/byomDiscount combination on first use) and
+        marks the org 'trialing' with trial_ends_at = now() + 7 days.
+        Fails with 409 if the org already has a non-cancelled,
+        non-inactive subscription — use the plan-change route instead.
+        Requires org:billing:manage.
+      parameters:
+        - $ref: '#/components/parameters/OrgId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StartTrialRequest'
+      responses:
+        '200':
+          description: Trial started
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionSummary'
+        '404':
+          description: Plan not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: This org already has a subscription
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /orgs/{orgId}/billing/plan:
+    post:
+      tags: [Billing]
+      summary: Switch this org to a different plan or BYOM-discount setting
+      description: >
+        Cancel-and-recreate, no proration: cancels the existing Razorpay
+        subscription and creates a new one on the target plan, resetting
+        tokenAllowanceUsed to 0 for the new period. Blocked entirely while
+        status is 'trialing' (409) — plan changes are only allowed once a
+        trial has converted to active, since partial trial time has no
+        well-defined proration answer under this cancel-and-recreate
+        approach. Requires org:billing:manage.
+      parameters:
+        - $ref: '#/components/parameters/OrgId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangePlanRequest'
+      responses:
+        '200':
+          description: Plan changed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionSummary'
+        '404':
+          description: No existing subscription, or the target plan was not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Cannot change plans while status is 'trialing'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /orgs/{orgId}/billing/credits:
+    post:
+      tags: [Billing]
+      summary: Create a Razorpay order to top up this org's prepaid credit wallet
+      description: >
+        Returns a Razorpay order for the frontend to open in Checkout.
+        Crediting the wallet itself does not happen here — see
+        POST .../billing/credits/confirm, called after Checkout completes.
+        Requires org:billing:manage.
+      parameters:
+        - $ref: '#/components/parameters/OrgId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCreditTopUpRequest'
+      responses:
+        '201':
+          description: Order created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreditTopUpResult'
+
+  /orgs/{orgId}/billing/credits/confirm:
+    post:
+      tags: [Billing]
+      summary: Confirm a completed Checkout payment and credit the wallet
+      description: >
+        Called by the frontend immediately after Razorpay Checkout
+        completes. Verifies the payment signature server-side
+        (HMAC-SHA256 over order_id|payment_id, timing-safe compare) and,
+        on success, credits creditBalanceCents synchronously — this is the
+        primary path, so the org sees its balance update without depending
+        on the payments/razorpay/callback webhook reaching a public
+        endpoint. The webhook applies the same credit idempotently
+        (guarded by the payment row's status='created' check) as a
+        reliability backstop, not the only path. Returns
+        {success: false} without crediting anything when the signature is
+        invalid. Requires org:billing:manage.
+      parameters:
+        - $ref: '#/components/parameters/OrgId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConfirmCreditTopUpRequest'
+      responses:
+        '200':
+          description: Confirmation result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenericSuccessResponse'
+
+  /orgs/{orgId}/billing/usage:
+    get:
+      tags: [Billing]
+      summary: Daily token usage and cost for the billing tab's usage chart
+      description: >
+        Separate from the composite GET .../billing above since it takes a
+        date range — forcing a usage-history query on every billing-tab
+        page load would be wasted work on every visit that doesn't render
+        the chart yet. Aggregated from token_usage_events, one row per
+        calendar day in range. Requires org:billing:read.
+      parameters:
+        - $ref: '#/components/parameters/OrgId'
+        - name: from
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+      responses:
+        '200':
+          description: Daily usage points, ordered by date
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/UsagePoint'
+
 components:
   securitySchemes:
     bearerAuth:
@@ -2373,6 +2586,126 @@ components:
         model:
           type: string
           description: Overrides the provider's default model
+    PlanSummary:
+      type: object
+      required: [id, key, name, basePricePaise, tokenPricePaise, totalPricePaise, tokenAllowance, currency]
+      properties:
+        id:
+          type: string
+        key:
+          type: string
+          description: Stable slug, e.g. starter/growth/team
+        name:
+          type: string
+        basePricePaise:
+          type: integer
+          description: Covers unlimited operations/features regardless of tier
+        tokenPricePaise:
+          type: integer
+          description: Priced at provider cost x flat markup; 0 has no meaning here — see byomDiscount on the subscription instead
+        totalPricePaise:
+          type: integer
+          description: basePricePaise + tokenPricePaise
+        tokenAllowance:
+          type: integer
+          description: Bundled tokens included per billing period at the full (non-BYOM) price
+        currency:
+          type: string
+          example: INR
+    SubscriptionSummary:
+      type: object
+      required: [status, planId, planKey, planName, byomDiscount, trialEndsAt, tokenAllowance, tokenAllowanceUsed, creditBalanceCents, currency, razorpaySubscriptionId]
+      properties:
+        status:
+          type: string
+          enum: [trialing, inactive, active, past_due, cancelled]
+        planId:
+          type: string
+          nullable: true
+        planKey:
+          type: string
+          nullable: true
+        planName:
+          type: string
+          nullable: true
+        byomDiscount:
+          type: boolean
+          description: When true, tokenAllowance is reported as 0 and all usage draws from creditBalanceCents
+        trialEndsAt:
+          type: string
+          nullable: true
+          format: date-time
+        tokenAllowance:
+          type: integer
+        tokenAllowanceUsed:
+          type: integer
+        creditBalanceCents:
+          type: integer
+          description: Prepaid pay-as-you-go wallet balance, in paise
+        currency:
+          type: string
+          nullable: true
+        razorpaySubscriptionId:
+          type: string
+          nullable: true
+    StartTrialRequest:
+      type: object
+      required: [planId]
+      properties:
+        planId:
+          type: string
+        byomDiscount:
+          type: boolean
+          default: false
+    ChangePlanRequest:
+      type: object
+      required: [planId]
+      properties:
+        planId:
+          type: string
+        byomDiscount:
+          type: boolean
+          default: false
+    CreateCreditTopUpRequest:
+      type: object
+      required: [amountPaise]
+      properties:
+        amountPaise:
+          type: integer
+          minimum: 100
+    CreditTopUpResult:
+      type: object
+      required: [orderId, amountPaise, currency]
+      properties:
+        orderId:
+          type: string
+        amountPaise:
+          type: integer
+        currency:
+          type: string
+    ConfirmCreditTopUpRequest:
+      type: object
+      required: [razorpay_order_id, razorpay_payment_id, razorpay_signature]
+      properties:
+        razorpay_order_id:
+          type: string
+        razorpay_payment_id:
+          type: string
+        razorpay_signature:
+          type: string
+    UsagePoint:
+      type: object
+      required: [date, inputTokens, outputTokens, costPaise]
+      properties:
+        date:
+          type: string
+          description: YYYY-MM-DD
+        inputTokens:
+          type: integer
+        outputTokens:
+          type: integer
+        costPaise:
+          type: integer
     ConversationSummary:
       type: object
       required: [id, title, createdAt, updatedAt]

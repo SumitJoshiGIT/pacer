@@ -78,7 +78,7 @@ export default function HomePage() {
             Autonomous codebase intelligence, wired to GitHub
           </h1>
           <p className="mx-auto mt-4 max-w-2xl text-muted-foreground">
-            Aether turns your repository activity into a live, queryable graph — indexed automatically, updated
+            Pacer turns your repository activity into a live, queryable graph — indexed automatically, updated
             deterministically, and gated by the plan your org is on.
           </p>
           <HomeHeroCta />

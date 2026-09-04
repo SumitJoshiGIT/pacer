@@ -66,7 +66,7 @@ export default function DashboardPage() {
     <main className="p-8">
       <div className="mx-auto max-w-7xl space-y-8">
         <header>
-          <h1 className="text-2xl font-semibold tracking-tight">Aether Control Plane</h1>
+          <h1 className="text-2xl font-semibold tracking-tight">Pacer Control Plane</h1>
           <p className="mt-1.5 text-sm text-muted-foreground">
             Startup deployment profile with GitHub ingestion, deterministic worker updates, and Razorpay entitlement
             gating.

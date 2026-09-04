@@ -217,7 +217,7 @@ export const auth = betterAuth({
     sendVerificationEmail: async ({ user, url }) => {
       await sendMail({
         to: user.email,
-        subject: 'Verify your Aether email',
+        subject: 'Verify your Pacer email',
         html: `<p>Click below to verify your email and finish signing up.</p><p><a href="${url}">${url}</a></p>`,
       });
     },
@@ -257,7 +257,7 @@ export const auth = betterAuth({
       sendMagicLink: async ({ email, url }) => {
         await sendMail({
           to: email,
-          subject: 'Your Aether sign-in link',
+          subject: 'Your Pacer sign-in link',
           html: `<p>Click below to sign in. This link expires in 5 minutes.</p><p><a href="${url}">${url}</a></p>`,
         });
       },

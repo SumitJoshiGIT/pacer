@@ -43,7 +43,7 @@ export async function sendMail({ to, subject, html }: SendMailInput): Promise<vo
 
   try {
     await transport.sendMail({
-      from: process.env.MAILER_FROM ?? 'Aether <no-reply@aether.dev>',
+      from: process.env.MAILER_FROM ?? 'Pacer <no-reply@aether.dev>',
       to,
       subject,
       html,

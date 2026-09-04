@@ -34,6 +34,7 @@ import { OrganizationFormDialog } from "./organization-form-dialog";
 import { DeleteOrgAlertDialog } from "./delete-org-alert-dialog";
 import { OrgInviteDialog } from "./org-invite-dialog";
 import { OrgLlmConfigSection } from "./org-llm-config-section";
+import { OrgBillingSection } from "./org-billing-section";
 import { RolesTab } from "./roles-tab";
 import { TeamsTab } from "./teams-tab";
 
@@ -174,6 +175,7 @@ function OrgDetailBody({ org, onDeleted }: { org: { id: string; name: string; sl
           <TabsTrigger value="teams">Teams</TabsTrigger>
           <TabsTrigger value="projects">Projects</TabsTrigger>
           <TabsTrigger value="roles">Roles</TabsTrigger>
+          <TabsTrigger value="billing">Billing</TabsTrigger>
           <TabsTrigger value="settings">Settings</TabsTrigger>
         </TabsList>
 
@@ -191,6 +193,10 @@ function OrgDetailBody({ org, onDeleted }: { org: { id: string; name: string; sl
 
         <TabsContent value="roles" className="mt-4">
           <RolesTab orgId={org.id} />
+        </TabsContent>
+
+        <TabsContent value="billing" className="mt-4">
+          <OrgBillingSection orgId={org.id} />
         </TabsContent>
 
         <TabsContent value="settings" className="mt-4 space-y-6">
