@@ -299,8 +299,27 @@ export class RoleService {
   // @RequirePermission never makes it *more* restrictive than it already
   // was. See docs/architecture/access-and-inheritance.md.
   async getEffectivePermissions(userId: string, ctx: { orgId: string; projectId?: string }): Promise<Set<string>> {
-    await this.ensureSystemRolesSeeded(ctx.orgId);
+    const roleIds = await this.getEffectiveRoleIds(userId, ctx);
     const permissions = new Set<string>();
+    for (const roleId of roleIds) {
+      for (const key of await this.getRolePermissionKeys(roleId)) permissions.add(key);
+    }
+    return permissions;
+  }
+
+  /**
+   * The role-ID half of getEffectivePermissions, extracted so other
+   * consumers (llm-config's per-instance-per-project access grants) can
+   * check "does this user hold any of these specific roles here" without
+   * needing the full permission-key flatten. Same union, same scopes:
+   * org role (system + custom) is always included; project direct role
+   * and team-granted project roles are added on top when projectId is
+   * given. See getEffectivePermissions's own comments for why each of
+   * these is additive, never an override.
+   */
+  async getEffectiveRoleIds(userId: string, ctx: { orgId: string; projectId?: string }): Promise<Set<string>> {
+    await this.ensureSystemRolesSeeded(ctx.orgId);
+    const roleIds = new Set<string>();
 
     // 1. Org role — the floor for every check, org-scope and project-scope
     // alike (matches OrgRolesGuard's pre-existing behavior, where a
@@ -322,10 +341,10 @@ export class RoleService {
     if (membership) {
       const systemRoleId = await this.resolveSystemRoleId(ctx.orgId, membership.role);
       if (systemRoleId) {
-        for (const key of await this.getRolePermissionKeys(systemRoleId)) permissions.add(key);
+        roleIds.add(systemRoleId);
       }
       if (membership.role_id) {
-        for (const key of await this.getRolePermissionKeys(membership.role_id)) permissions.add(key);
+        roleIds.add(membership.role_id);
       }
     }
 
@@ -339,7 +358,7 @@ export class RoleService {
       );
       const directRoleId = directRole.rows[0]?.role_id;
       if (directRoleId) {
-        for (const key of await this.getRolePermissionKeys(directRoleId)) permissions.add(key);
+        roleIds.add(directRoleId);
       }
 
       // 3. Team-granted roles — same project_teams x team_members join as
@@ -353,12 +372,12 @@ export class RoleService {
       );
       for (const row of teamGrants.rows) {
         if (row.role_id) {
-          for (const key of await this.getRolePermissionKeys(row.role_id)) permissions.add(key);
+          roleIds.add(row.role_id);
         }
       }
     }
 
-    return permissions;
+    return roleIds;
   }
 
   private async resolveSystemRoleId(orgId: string, systemKey: string): Promise<string | null> {

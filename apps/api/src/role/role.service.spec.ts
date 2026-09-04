@@ -241,11 +241,11 @@ describe('RoleService', () => {
         .mockResolvedValueOnce({ rows: FULLY_SEEDED_ROWS }) // ensureSystemRolesSeeded no-op
         .mockResolvedValueOnce({ rows: [{ role: 'developer', role_id: null }] }) // org_members lookup
         .mockResolvedValueOnce({ rows: [{ id: 'role-dev' }] }) // resolveSystemRoleId
-        .mockResolvedValueOnce({ rows: [{ key: 'project:read' }] }) // org role's permissions
         .mockResolvedValueOnce({ rows: [{ role_id: 'role-direct' }] }) // project_members direct role
-        .mockResolvedValueOnce({ rows: [{ key: 'project:members:manage' }] }) // direct role's permissions
         .mockResolvedValueOnce({ rows: [{ role_id: 'role-team' }] }) // team grant
-        .mockResolvedValueOnce({ rows: [{ key: 'project:teams:manage' }] }); // team role's permissions
+        .mockResolvedValueOnce({ rows: [{ key: 'project:read' }] }) // role-dev's permissions
+        .mockResolvedValueOnce({ rows: [{ key: 'project:members:manage' }] }) // role-direct's permissions
+        .mockResolvedValueOnce({ rows: [{ key: 'project:teams:manage' }] }); // role-team's permissions
 
       const result = await service.getEffectivePermissions('u1', { orgId: 'org-1', projectId: 'p-1' });
 
@@ -277,6 +277,44 @@ describe('RoleService', () => {
       const result = await service.getEffectivePermissions('u1', { orgId: 'org-1' });
 
       expect(result).toEqual(new Set(['org:manage', 'org:members:manage']));
+    });
+  });
+
+  describe('getEffectiveRoleIds', () => {
+    // Extracted from getEffectivePermissions so llm-config's per-instance-
+    // per-project access grants can check "does this user hold any of
+    // these roles here" without a full permission-key flatten. Same union
+    // of role IDs getEffectivePermissions is built on top of.
+    it('unions the org system role, org custom role, direct project role, and team-granted roles', async () => {
+      query
+        .mockResolvedValueOnce({ rows: FULLY_SEEDED_ROWS }) // ensureSystemRolesSeeded no-op
+        .mockResolvedValueOnce({ rows: [{ role: 'developer', role_id: 'role-custom' }] }) // org_members lookup
+        .mockResolvedValueOnce({ rows: [{ id: 'role-dev' }] }) // resolveSystemRoleId
+        .mockResolvedValueOnce({ rows: [{ role_id: 'role-direct' }] }) // project_members direct role
+        .mockResolvedValueOnce({ rows: [{ role_id: 'role-team' }] }); // team grant
+
+      const result = await service.getEffectiveRoleIds('u1', { orgId: 'org-1', projectId: 'p-1' });
+
+      expect(result).toEqual(new Set(['role-dev', 'role-custom', 'role-direct', 'role-team']));
+    });
+
+    it('returns just the org role when no projectId is given', async () => {
+      query
+        .mockResolvedValueOnce({ rows: FULLY_SEEDED_ROWS })
+        .mockResolvedValueOnce({ rows: [{ role: 'admin', role_id: null }] })
+        .mockResolvedValueOnce({ rows: [{ id: 'role-admin' }] });
+
+      const result = await service.getEffectiveRoleIds('u1', { orgId: 'org-1' });
+
+      expect(result).toEqual(new Set(['role-admin']));
+    });
+
+    it('returns an empty set for someone with no org membership at all', async () => {
+      query.mockResolvedValueOnce({ rows: FULLY_SEEDED_ROWS }).mockResolvedValueOnce({ rows: [] });
+
+      const result = await service.getEffectiveRoleIds('stranger', { orgId: 'org-1' });
+
+      expect(result.size).toBe(0);
     });
   });
 });
