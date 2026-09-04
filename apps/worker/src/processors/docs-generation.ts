@@ -23,6 +23,11 @@ export interface DocsGenerationJob {
  *      will eventually produce.
  *   2. Call generateDocsSynthesis({ prompt, context }) from
  *      @aetherintel/shared — high-effort, non-streaming, already implemented.
+ *      Whoever builds this should also wrap it in the same checkQuota/
+ *      recordUsage pattern processors/slack-query.ts already uses — this
+ *      stub throws before ever reaching an LLM call, so there's nothing to
+ *      meter yet, but a real implementation is a real (if infrequent) LLM
+ *      cost and belongs on the same billing ledger as everything else.
  *   3. On { ok: true }, write a new tree_nodes row (or update the existing
  *      one) holding the generated text — blocked today on the tree_nodes
  *      review-status schema gap documented in llm-integration.md §4/§7:

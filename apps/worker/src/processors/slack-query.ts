@@ -1,7 +1,28 @@
-import { decrypt, getPathOwners, retrieveContext, synthesizeAnswer, type RetrievalCitation, type SlackQueryJob } from "@aetherintel/shared";
+import {
+  checkQuota,
+  decrypt,
+  getPathOwners,
+  recordUsage,
+  resolveDefaultProjectInstance,
+  retrieveContext,
+  synthesizeAnswer,
+  type ProviderConfig,
+  type RetrievalCitation,
+  type SlackQueryJob,
+  type TokenUsage
+} from "@aetherintel/shared";
 import { pool } from "../pipeline/pool.js";
+import { raceWithTimeout } from "../lib/race-with-timeout.js";
 
 const SLACK_API_BASE = "https://slack.com/api";
+
+// Mirrors apps/api/src/retrieval/retrieval.service.ts's own
+// DEFAULT_RETRIEVAL_PROVIDER constant — packages/shared/src/llm/provider.ts
+// doesn't export its env-var resolver, and this is only used for the
+// token_usage_events.provider label (analytics/display), not the actual
+// dispatch decision, which is already handled correctly inside
+// synthesizeAnswer() regardless of this constant.
+const DEFAULT_RETRIEVAL_PROVIDER = "gemini";
 
 interface ChannelBinding {
   projectId: string;
@@ -128,25 +149,65 @@ export async function processSlackQueryEvent(job: SlackQueryJob): Promise<void> 
     return;
   }
 
+  const quota = await checkQuota(pool, binding.projectId);
+  if (!quota.allowed) {
+    // Distinct from the NFR-3.2 "AI synthesis unavailable" degrade below —
+    // an exhausted quota is a billing state the org can act on (add
+    // credits, wait for the next cycle), not a provider outage, so it gets
+    // its own clear message rather than silently falling back to raw
+    // context and leaving the org to wonder why answers got worse.
+    await postMessage(
+      installation.botToken,
+      job.channelId,
+      job.threadTs,
+      "This project's AI token quota is exhausted for this billing period — an org admin can add pay-as-you-go credits or wait for the next billing cycle."
+    );
+    return;
+  }
+
   const context = await retrieveContext(pool, job.question, repositoryId);
-  const answerText = await synthesizeForSlack(job.question, context.text);
+  const config = await resolveDefaultProjectInstance(pool, binding.projectId);
+  const synthesis = await synthesizeForSlack(job.question, context.text, config);
   const delegationLine = await resolveDelegationLine(installation.orgId, repositoryId, context.citations);
-  const message = `${answerText}${formatCitations(context.citations)}${delegationLine ?? ""}`;
+  const message = `${synthesis.text}${formatCitations(context.citations)}${delegationLine ?? ""}`;
 
   await postMessage(installation.botToken, job.channelId, job.threadTs, message);
+
+  if (synthesis.usage) {
+    try {
+      const usage = await raceWithTimeout(synthesis.usage, 5000);
+      if (usage) {
+        await recordUsage(pool, {
+          projectId: binding.projectId,
+          provider: synthesis.provider ?? DEFAULT_RETRIEVAL_PROVIDER,
+          inputTokens: usage.inputTokens,
+          outputTokens: usage.outputTokens
+        });
+      }
+    } catch (err) {
+      console.warn("[worker][slack] failed to record token usage", err);
+    }
+  }
 }
 
-async function synthesizeForSlack(question: string, contextText: string): Promise<string> {
+interface SlackSynthesisResult {
+  text: string;
+  /** Only set when a real (not degraded/fallback) synthesis happened — nothing to meter otherwise. */
+  usage?: Promise<TokenUsage>;
+  provider?: string;
+}
+
+async function synthesizeForSlack(question: string, contextText: string, config: ProviderConfig | undefined): Promise<SlackSynthesisResult> {
   try {
-    const result = await synthesizeAnswer({ question, context: contextText });
+    const result = await synthesizeAnswer({ question, context: contextText }, config);
     if (result.ok) {
       let buffered = "";
       for await (const chunk of result.stream) {
         buffered += chunk;
       }
-      return buffered || "_(no answer generated)_";
+      return { text: buffered || "_(no answer generated)_", usage: result.usage, provider: config?.provider ?? DEFAULT_RETRIEVAL_PROVIDER };
     }
-    return degradedAnswer(contextText);
+    return { text: degradedAnswer(contextText) };
   } catch (err) {
     // Known gap (.dev/errors-retrieval-llm-fallback-gap.md): a
     // missing-provider-key config error throws instead of the graceful
@@ -154,7 +215,7 @@ async function synthesizeForSlack(question: string, contextText: string): Promis
     // here so a BullMQ job never fails/retry-loops over this — degrade to
     // raw context instead, same as the {ok:false} branch above.
     console.error("[worker][slack] synthesizeAnswer threw unexpectedly", err);
-    return degradedAnswer(contextText);
+    return { text: degradedAnswer(contextText) };
   }
 }
 
