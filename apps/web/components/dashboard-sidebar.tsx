@@ -54,7 +54,9 @@ const NAV_ITEMS: { label: string; href: string | null; icon: LucideIcon }[] = [
 // Matches Supabase's own pattern: opening a project re-purposes the
 // sidebar into that project's own navigation (real routes, not tab state —
 // see project-shell.tsx) instead of showing the global nav the whole time.
-const PROJECT_ROUTE_PATTERN = /^\/dashboard\/projects\/([^/]+)/;
+// Exported so ProjectBackButton (top bar) can detect the same route without
+// duplicating the regex.
+export const PROJECT_ROUTE_PATTERN = /^\/dashboard\/projects\/([^/]+)/;
 
 function projectNavItems(projectId: string): { label: string; href: string; icon: LucideIcon }[] {
   const base = `/dashboard/projects/${projectId}`;

@@ -46,7 +46,7 @@ describe("ProjectGraphCanvasSection", () => {
     expect(await screen.findByText(/no commits ingested yet/i)).toBeInTheDocument();
   });
 
-  it("renders the directory tree and reports the extracted connection count", async () => {
+  it("renders the directory tree and exposes graph details through an info button", async () => {
     const graph: ProjectGraph = {
       nodes: [
         { path: "src/consumer.ts", nodeType: "file", nodeHash: "blob-a", metrics: null, discussionCount: 0 },
@@ -61,7 +61,7 @@ describe("ProjectGraphCanvasSection", () => {
     expect(await screen.findByText("consumer.ts")).toBeInTheDocument();
     expect(screen.getByText("helper.ts")).toBeInTheDocument();
     expect(screen.getByText("src")).toBeInTheDocument();
-    expect(screen.getByText(/1 connection extracted from source/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /About the code graph: 1 connection extracted from source/ })).toBeInTheDocument();
   });
 
   it("pluralizes the connection count for more than one edge", async () => {
@@ -80,7 +80,7 @@ describe("ProjectGraphCanvasSection", () => {
     getGraph.mockResolvedValue(graph);
     renderSection();
 
-    expect(await screen.findByText(/2 connections extracted from source/)).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /About the code graph: 2 connections extracted from source/ })).toBeInTheDocument();
   });
 
   it("does not show entities/contributors/commits until the file is expanded", async () => {

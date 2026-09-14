@@ -12,7 +12,7 @@ export function HomeHeroCta() {
 
   if (isPending) {
     return (
-      <div className="mt-8 flex justify-center gap-3">
+      <div className="mt-8 flex justify-start gap-3">
         <div className="h-11 w-32 animate-pulse rounded-md bg-muted" />
         <div className="h-11 w-28 animate-pulse rounded-md bg-muted" />
       </div>
@@ -21,7 +21,7 @@ export function HomeHeroCta() {
 
   if (session) {
     return (
-      <div className="mt-8 flex justify-center gap-3">
+      <div className="mt-8 flex justify-start gap-3">
         <Button asChild size="lg">
           <Link href="/dashboard">Go to dashboard</Link>
         </Button>
@@ -30,7 +30,7 @@ export function HomeHeroCta() {
   }
 
   return (
-    <div className="mt-8 flex justify-center gap-3">
+    <div className="mt-8 flex justify-start gap-3">
       <Button asChild size="lg">
         <Link href="/signup">Get started</Link>
       </Button>

@@ -1,3 +1,4 @@
+import { ProjectOverviewHeader } from "@/components/projects/project-overview-header";
 import { ProjectGithubSection } from "@/components/projects/project-github-section";
 
 export default async function ProjectDashboardPage({
@@ -7,5 +8,10 @@ export default async function ProjectDashboardPage({
 }) {
   const { projectId } = await params;
 
-  return <ProjectGithubSection projectId={projectId} />;
+  return (
+    <div className="space-y-6">
+      <ProjectOverviewHeader projectId={projectId} />
+      <ProjectGithubSection projectId={projectId} />
+    </div>
+  );
 }

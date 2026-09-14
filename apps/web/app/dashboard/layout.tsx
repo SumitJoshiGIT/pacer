@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { DashboardSidebar } from "../../components/dashboard-sidebar";
+import { ProjectBackButton } from "@/components/project-back-button";
 import { NotificationBell } from "@/components/notifications/notification-bell";
 import { RealtimeSyncProvider } from "@/components/realtime-sync-provider";
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
@@ -28,6 +29,7 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
           <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-4">
             <SidebarTrigger />
             <Separator orientation="vertical" className="h-4" />
+            <ProjectBackButton />
             <div className="flex-1" />
             <NotificationBell />
           </div>

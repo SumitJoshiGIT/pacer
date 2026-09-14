@@ -17,8 +17,8 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import dagre from "@dagrejs/dagre";
-import { ChevronRight, File, Folder, GitBranch, MessageSquare, Search, Code2, GitCommit, Users } from "lucide-react";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { ChevronRight, File, Folder, GitBranch, Info, MessageSquare, Search, Code2, GitCommit, Users } from "lucide-react";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import {
@@ -30,7 +30,9 @@ import {
   type GraphEdge,
   type GraphSymbol,
   type OwnershipEntry,
-  type FileHistoryEntry
+  type FileHistoryEntry,
+  type Ownership,
+  type ProjectGraph
 } from "@/lib/graph-api";
 
 // A real directory tree — one dagre pass over containment edges only
@@ -620,7 +622,8 @@ const NODE_TYPES = {
 export function ProjectGraphCanvasSection({
   projectId,
   onSelectFile,
-  selectedPath = null
+  selectedPath = null,
+  demoData
 }: {
   projectId: string;
   onSelectFile?: (path: string) => void;
@@ -628,6 +631,10 @@ export function ProjectGraphCanvasSection({
   // so the file-tree sidebar and this canvas stay linked. Optional/uncontrolled
   // uses (none currently) just get no highlight/pan behavior.
   selectedPath?: string | null;
+  demoData?: {
+    graph: ProjectGraph;
+    ownership: Ownership;
+  };
 }) {
   const router = useRouter();
   // Default: jump to the Code Graph route's commit-history view for that
@@ -642,16 +649,20 @@ export function ProjectGraphCanvasSection({
 
   const graphQuery = useQuery({
     queryKey: graphKeys.canvas(projectId),
-    queryFn: () => getGraph(projectId)
+    queryFn: () => getGraph(projectId),
+    enabled: !demoData
   });
   const ownershipQuery = useQuery({
     queryKey: graphKeys.ownership(projectId),
-    queryFn: () => getOwnership(projectId)
+    queryFn: () => getOwnership(projectId),
+    enabled: !demoData
   });
 
-  const files = graphQuery.data?.nodes ?? [];
-  const depEdges = graphQuery.data?.edges ?? [];
-  const symbols = graphQuery.data?.symbols ?? [];
+  const graph = demoData?.graph ?? graphQuery.data;
+  const ownership = demoData?.ownership ?? ownershipQuery.data;
+  const files = graph?.nodes ?? [];
+  const depEdges = graph?.edges ?? [];
+  const symbols = graph?.symbols ?? [];
 
   const expandedList = [...expandedFiles];
   // One parallel query per currently-expanded file — react-query dedupes
@@ -660,7 +671,7 @@ export function ProjectGraphCanvasSection({
   const historyResults = useQueries({
     queries: expandedList.map((path) => ({
       queryKey: graphKeys.fileHistory(projectId, path),
-      queryFn: () => getFileHistory(projectId, path)
+      queryFn: () => (demoData ? Promise.resolve([]) : getFileHistory(projectId, path))
     }))
   });
   const historyByPath = useMemo(() => {
@@ -675,9 +686,9 @@ export function ProjectGraphCanvasSection({
 
   const ownershipByPath = useMemo(() => {
     const map = new Map<string, OwnershipEntry>();
-    for (const entry of ownershipQuery.data?.files ?? []) map.set(entry.path, entry);
+    for (const entry of ownership?.files ?? []) map.set(entry.path, entry);
     return map;
-  }, [ownershipQuery.data]);
+  }, [ownership]);
 
   const symbolsByPath = useMemo(() => {
     const map = new Map<string, GraphSymbol[]>();
@@ -699,7 +710,7 @@ export function ProjectGraphCanvasSection({
   }, [searchQuery, files, symbols]);
 
   const layout = useMemo(() => {
-    if (!graphQuery.data) return null;
+    if (!graph) return null;
     return layoutTree(files, ownershipByPath, symbolsByPath, historyByPath, expandedFiles, collapsedDirs, {
       onToggleDir: (path) =>
         setCollapsedDirs((prev) => {
@@ -719,7 +730,7 @@ export function ProjectGraphCanvasSection({
       selectedPath
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [graphQuery.data, files, ownershipByPath, symbolsByPath, historyByPath, expandedFiles, collapsedDirs, emphasizedIds, selectedPath]);
+  }, [graph, files, ownershipByPath, symbolsByPath, historyByPath, expandedFiles, collapsedDirs, emphasizedIds, selectedPath]);
 
   const depFlowEdges = useMemo(
     () => (layout ? buildDependencyEdges(depEdges, layout.positionedIds, emphasizedIds) : []),
@@ -740,11 +751,11 @@ export function ProjectGraphCanvasSection({
     flowInstanceRef.current?.setCenter(node.position.x + width / 2, node.position.y + height / 2, { zoom: 1, duration: 400 });
   }, [selectedPath, layout]);
 
-  if (graphQuery.isLoading || ownershipQuery.isLoading) {
+  if (!demoData && (graphQuery.isLoading || ownershipQuery.isLoading)) {
     return <div className="h-full w-full animate-pulse rounded-xl bg-muted" />;
   }
 
-  if (!graphQuery.data || !layout || files.length === 0) {
+  if (!graph || !layout || files.length === 0) {
     return (
       <Card>
         <CardContent className="py-10 text-center text-sm text-muted-foreground">
@@ -763,21 +774,36 @@ export function ProjectGraphCanvasSection({
               <GitBranch className="size-4" />
               Connections
             </CardTitle>
-            <CardDescription>
-              A real directory tree — siblings share a rank, files fan out (click the chevron) into entities,
-              contributors, and recent commit history. Amber dashed edges are file-level imports, blue dashed edges
-              are symbol-level uses ({depEdges.length} connection{depEdges.length === 1 ? "" : "s"} extracted from
-              source). Hover any node for details; click a file, symbol, or commit link to see its full history.
-            </CardDescription>
           </div>
-          <div className="relative w-56 shrink-0">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter files…"
-              className="h-8 pl-8 text-xs"
-            />
+          <div className="flex shrink-0 items-center gap-2">
+            <TooltipProvider delayDuration={150}>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label={`About the code graph: ${depEdges.length} connection${depEdges.length === 1 ? "" : "s"} extracted from source`}
+                    className="inline-flex size-8 items-center justify-center rounded-md border border-border text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <Info className="size-4" />
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom" align="end" className="max-w-sm text-xs leading-5">
+                  A real directory tree: siblings share a rank and files fan out into entities, contributors, and
+                  recent commit history. Amber dashed edges are file-level imports, blue dashed edges are
+                  symbol-level uses ({depEdges.length} connection{depEdges.length === 1 ? "" : "s"} extracted from
+                  source). Hover nodes for details; click a file, symbol, or commit link to see its full history.
+                </TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+            <div className="relative w-56">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Filter files…"
+                className="h-8 pl-8 text-xs"
+              />
+            </div>
           </div>
         </div>
       </CardHeader>
