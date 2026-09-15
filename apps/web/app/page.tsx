@@ -4,19 +4,40 @@ import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card"
 import { HomeHeroCta } from "../components/home-hero-cta";
 import { ProjectGraphCanvasSection } from "../components/projects/project-graph-canvas-section";
 import type { Ownership, ProjectGraph } from "../lib/graph-api";
+import { ArrowRight, BarChart3, Bot, Database, GitBranch, ListChecks, MessageSquare, Network, ShieldCheck } from "lucide-react";
 
-const features = [
+const productFlow = [
   {
-    title: "GitHub ingestion",
-    body: "Install the GitHub App, pick repositories, and every push/PR/issue event flows into a live codebase graph."
+    step: "01",
+    label: "INPUTS",
+    title: "Ingest live work signals",
+    body: "Pacer listens to the systems where engineering work and team decisions actually happen.",
+    icon: Network,
+    items: ["GitHub App: pushes, PRs, issues, reviews, and comments", "Slack agent Ada: threads, questions, and decisions"]
   },
   {
-    title: "Deterministic worker updates",
-    body: "Changed-file tree hashes drive incremental re-indexing — no full re-scan on every commit."
+    step: "02",
+    label: "PROCESSING",
+    title: "Index one knowledge layer",
+    body: "Events become connected, searchable context instead of isolated activity scattered across tools.",
+    icon: Database,
+    items: ["Postgres graph: repository → commit → file → symbol → dependency", "pgvector embeddings for code, PRs, issues, reviews, and chat"]
   },
   {
-    title: "Entitlement-gated billing",
-    body: "Plan limits (repositories, index jobs, embeddings) are enforced per organization, not per seat."
+    step: "03",
+    label: "INTELLIGENCE",
+    title: "Expose risk and momentum",
+    body: "The same context becomes measurable signals for leaders, engineering managers, and delivery teams.",
+    icon: BarChart3,
+    items: ["Bus factor, knowledge islands, ownership, and explainable impact", "Ticket timelines, due dates, delivery risk, and team health"]
+  },
+  {
+    step: "04",
+    label: "ACTION",
+    title: "Ask Ada. Act in Slack.",
+    body: "Ada is the team-facing agent that turns the indexed context into answers and next steps.",
+    icon: Bot,
+    items: ["Cited answers across code, commits, tickets, and conversations", "Status updates, clarification requests, and task actions"]
   }
 ];
 
@@ -166,12 +187,12 @@ export default function HomePage() {
           }}
         />
         <div className="mx-auto flex min-h-[calc(100svh-3.5rem)] max-w-6xl items-center px-6 py-20 sm:px-8 sm:py-24">
-          <div className="max-w-3xl text-left">
-            <p className="text-sm font-medium uppercase tracking-[0.18em] text-primary">Clarity for teams that move the business</p>
-            <h1 className="mt-5 max-w-4xl text-5xl font-semibold tracking-tight text-balance sm:text-6xl">
+          <div className="max-w-3xl text-left hero-copy">
+            <p className="hero-copy__eyebrow text-sm font-medium uppercase tracking-[0.18em] text-primary">Clarity for teams that move the business</p>
+            <h1 className="hero-copy__title mt-5 max-w-4xl text-5xl font-semibold tracking-tight text-balance sm:text-6xl">
               Lead with the full picture.
             </h1>
-            <p className="mt-6 max-w-2xl text-base leading-7 text-muted-foreground sm:text-lg">
+            <p className="hero-copy__body mt-6 max-w-2xl text-base leading-7 text-muted-foreground sm:text-lg">
               Pacer brings together the conversations, code, and delivery signals across Slack and GitHub so leaders
               can see team health, keep commitments on track, and give every teammate an intelligent answer when it
               matters.
@@ -191,18 +212,60 @@ export default function HomePage() {
         </div>
       </section>
 
-      <section className="mx-auto max-w-6xl px-8 py-8">
-        <div className="grid gap-4 md:grid-cols-3">
-          {features.map((feature) => (
-            <Card key={feature.title} className="transition-colors hover:ring-foreground/20">
-              <CardHeader>
-                <CardTitle>{feature.title}</CardTitle>
-              </CardHeader>
-              <CardContent>
-                <p className="text-sm text-muted-foreground">{feature.body}</p>
-              </CardContent>
-            </Card>
-          ))}
+      <section className="mx-auto max-w-6xl px-6 py-12 sm:px-8 sm:py-16">
+        <div className="mb-8 max-w-2xl">
+          <p className="text-sm font-medium uppercase tracking-[0.16em] text-primary">How Pacer works</p>
+          <h2 className="mt-2 text-2xl font-semibold tracking-tight sm:text-3xl">From GitHub and Slack signals to Ada-powered action.</h2>
+          <p className="mt-3 text-sm leading-6 text-muted-foreground sm:text-base">
+            A four-stage operating loop for engineering intelligence: ingest, index, understand, and act.
+          </p>
+        </div>
+
+        <div className="grid gap-3 md:grid-cols-4 md:gap-0">
+          {productFlow.map((stage, index) => {
+            const Icon = stage.icon;
+            return (
+              <div key={stage.step} className="relative flex md:min-h-[270px] md:pr-7">
+                {index < productFlow.length - 1 ? (
+                  <ArrowRight className="absolute -right-2 top-12 z-10 hidden size-5 text-primary md:block" aria-hidden="true" />
+                ) : null}
+                <div className="group w-full rounded-xl border border-border/80 bg-card/60 p-5 transition-colors hover:border-primary/50 hover:bg-card">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold tracking-[0.16em] text-primary">{stage.step} / {stage.label}</span>
+                    <Icon className="size-5 text-muted-foreground transition-colors group-hover:text-primary" aria-hidden="true" />
+                  </div>
+                  <h3 className="mt-8 text-lg font-semibold tracking-tight">{stage.title}</h3>
+                  <p className="mt-2 text-sm leading-6 text-muted-foreground">{stage.body}</p>
+                  <div className="mt-5 space-y-3 border-t border-border/70 pt-4">
+                    {stage.items.map((item) => (
+                      <div key={item} className="flex items-start gap-2 text-xs leading-5 text-muted-foreground">
+                        <ShieldCheck className="mt-0.5 size-3.5 shrink-0 text-primary/80" aria-hidden="true" />
+                        <span>{item}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="mt-5 grid gap-3 rounded-xl border border-border/70 bg-background/40 p-4 sm:grid-cols-3 sm:p-5">
+          <div className="flex items-center gap-3">
+            <GitBranch className="size-4 text-primary" aria-hidden="true" />
+            <span className="text-sm font-medium">GitHub events</span>
+            <span className="text-xs text-muted-foreground">Code, commits, PRs, issues</span>
+          </div>
+          <div className="flex items-center gap-3">
+            <MessageSquare className="size-4 text-primary" aria-hidden="true" />
+            <span className="text-sm font-medium">Slack context</span>
+            <span className="text-xs text-muted-foreground">Threads, decisions, Ada</span>
+          </div>
+          <div className="flex items-center gap-3">
+            <ListChecks className="size-4 text-primary" aria-hidden="true" />
+            <span className="text-sm font-medium">Actionable output</span>
+            <span className="text-xs text-muted-foreground">Graph, vector search, alerts</span>
+          </div>
         </div>
       </section>
 
