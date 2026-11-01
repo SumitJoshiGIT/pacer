@@ -100,42 +100,22 @@ describe('ProjectService', () => {
   });
 
   describe('findAll', () => {
-    it('has no WHERE clause when orgId is not provided', async () => {
-      query
-        .mockResolvedValueOnce({ rows: [] })
-        .mockResolvedValueOnce({ rows: [{ count: '0' }] });
-      await service.findAll({});
-      expect(query.mock.calls[0][0]).not.toContain('WHERE');
+    const list = (query_: Record<string, string>) => {
+      query.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [{ count: '0' }] });
+      return service.findAll(query_, 'user-1');
+    };
+
+    it('always limits to projects the caller can open', async () => {
+      await list({});
+      expect(query.mock.calls[0][0]).toContain('org_members WHERE user_id = $1');
+      expect(query.mock.calls[0][0]).toContain('project_members WHERE user_id = $1');
+      expect(query.mock.calls[0][1]).toEqual(['user-1', 20, 0]);
     });
 
-    it('filters by org_id when provided, using $1', async () => {
-      query
-        .mockResolvedValueOnce({ rows: [] })
-        .mockResolvedValueOnce({ rows: [{ count: '0' }] });
-      await service.findAll({ orgId: 'org-1' });
-
-      expect(query.mock.calls[0][0]).toContain('WHERE org_id = $1');
-      expect(query.mock.calls[0][1]).toEqual(['org-1', 20, 0]);
-    });
-
-    it('adds an ILIKE filter on name when search is provided, using $1', async () => {
-      query
-        .mockResolvedValueOnce({ rows: [] })
-        .mockResolvedValueOnce({ rows: [{ count: '0' }] });
-      await service.findAll({ search: 'aether' });
-
-      expect(query.mock.calls[0][0]).toContain('WHERE name ILIKE $1');
-      expect(query.mock.calls[0][1]).toEqual(['%aether%', 20, 0]);
-    });
-
-    it('combines orgId and search with AND, in that order', async () => {
-      query
-        .mockResolvedValueOnce({ rows: [] })
-        .mockResolvedValueOnce({ rows: [{ count: '0' }] });
-      await service.findAll({ orgId: 'org-1', search: 'aether' });
-
-      expect(query.mock.calls[0][0]).toContain('WHERE org_id = $1 AND name ILIKE $2');
-      expect(query.mock.calls[0][1]).toEqual(['org-1', '%aether%', 20, 0]);
+    it('layers orgId and search on top, in that order', async () => {
+      await list({ orgId: 'org-1', search: 'aether' });
+      expect(query.mock.calls[0][0]).toContain('AND org_id = $2 AND name ILIKE $3');
+      expect(query.mock.calls[0][1]).toEqual(['user-1', 'org-1', '%aether%', 20, 0]);
     });
   });
 

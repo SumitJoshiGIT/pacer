@@ -1,4 +1,4 @@
-import type { RetrievalCitation } from '@aetherintel/shared';
+import type { RetrievalCitation } from '@pacer/shared';
 
 export interface ConversationSummary {
   id: string;

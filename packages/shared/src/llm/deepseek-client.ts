@@ -1,3 +1,4 @@
+import { assertSafeBaseUrl } from "./safe-url.js";
 import type OpenAI from "openai";
 import type { APIError } from "openai";
 import {
@@ -8,8 +9,7 @@ import {
   type SynthesizeAnswerResult,
   type GenerateDocsSynthesisInput,
   type GenerateDocsSynthesisResult,
-  type TokenUsage
-} from "./shared.js";
+  type TokenUsage, buildAnswerPrompt, buildDocsPrompt } from "./shared.js";
 import type { ProviderConfig } from "./provider.js";
 
 const DEEPSEEK_BASE_URL = "https://api.deepseek.com";
@@ -23,6 +23,7 @@ async function getDeepSeekClient(config?: ProviderConfig): Promise<OpenAI> {
     if (!apiKey) {
       throw new Error("DEEPSEEK_API_KEY is not configured");
     }
+    if (config.baseUrl) await assertSafeBaseUrl(config.baseUrl);
     const mod = await import("openai");
     APIErrorCtor = mod.APIError;
     return new mod.default({ apiKey, baseURL: config.baseUrl ?? DEEPSEEK_BASE_URL });
@@ -103,7 +104,7 @@ export async function synthesizeAnswer(input: SynthesizeAnswerInput, config?: Pr
       stream_options: { include_usage: true },
       messages: [
         { role: "system", content: input.citationInstructions ?? DEFAULT_CITATION_INSTRUCTIONS },
-        { role: "user", content: `${input.context}\n\nQuestion: ${input.question}` }
+        { role: "user", content: buildAnswerPrompt(input) }
       ]
     });
     return textDeltasFrom(stream, resolveUsage);
@@ -121,7 +122,7 @@ export async function generateDocsSynthesis(input: GenerateDocsSynthesisInput, c
     const response = await deepseek.chat.completions.create({
       model: getDocsGenerationModel(config),
       max_tokens: 4096,
-      messages: [{ role: "user", content: `${input.prompt}\n\nContext:\n${input.context}` }]
+      messages: [{ role: "user", content: buildDocsPrompt(input) }]
     });
 
     const text = response.choices[0]?.message?.content;

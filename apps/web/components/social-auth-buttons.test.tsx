@@ -37,4 +37,26 @@ describe("SocialAuthButtons", () => {
       callbackURL: `${window.location.origin}/dashboard`,
     });
   });
+
+  it("shows the failure and re-enables the buttons when sign-in returns an error", async () => {
+    signInSocial.mockResolvedValue({ error: { status: 500 } });
+    const user = userEvent.setup();
+    render(<SocialAuthButtons />);
+
+    await user.click(screen.getByRole("button", { name: /continue with google/i }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Google sign-in isn't available");
+    expect(screen.getByRole("button", { name: /continue with google/i })).toBeEnabled();
+  });
+
+  it("recovers the same way when the request itself fails", async () => {
+    signInSocial.mockRejectedValue(new Error("network"));
+    const user = userEvent.setup();
+    render(<SocialAuthButtons />);
+
+    await user.click(screen.getByRole("button", { name: /continue with github/i }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("GitHub sign-in isn't available");
+    expect(screen.getByRole("button", { name: /continue with github/i })).toBeEnabled();
+  });
 });

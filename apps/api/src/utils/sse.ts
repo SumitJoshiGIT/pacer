@@ -1,5 +1,5 @@
 import type { Response } from 'express';
-import type { RetrievalCitation } from '@aetherintel/shared';
+import type { RetrievalCitation } from '@pacer/shared';
 import type { SynthesizeOutcome } from '../retrieval/interfaces/retrieval.interface';
 
 export function writeSseEvent(res: Response, type: string, data: unknown): void {
@@ -11,6 +11,11 @@ export interface StreamedOutcome {
   synthesized: boolean;
   text: string;
   citations: RetrievalCitation[];
+}
+
+/** Retrieved isn't the same as used: show only what the answer actually cites. */
+export function citationsUsedIn(answer: string, citations: RetrievalCitation[]): RetrievalCitation[] {
+  return citations.filter((citation) => answer.includes(citation.id));
 }
 
 /**
@@ -39,8 +44,9 @@ export async function streamSynthesizeOutcome(res: Response, outcome: Synthesize
       buffered += chunk;
       writeSseEvent(res, 'token', { text: chunk });
     }
-    writeSseEvent(res, 'done', { citations: outcome.citations });
-    return { synthesized: true, text: buffered, citations: outcome.citations };
+    const citations = citationsUsedIn(buffered, outcome.citations);
+    writeSseEvent(res, 'done', { citations });
+    return { synthesized: true, text: buffered, citations };
   } catch {
     // Mid-stream provider errors aren't caught by runWithFallback (it only
     // wraps stream construction — see claude-client.ts's own KNOWN

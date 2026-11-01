@@ -1,4 +1,4 @@
-import { CanActivate, ExecutionContext, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, CanActivate, ExecutionContext, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import type { Pool } from 'pg';
 import { PG_POOL } from '../../database/database.module';
@@ -22,12 +22,13 @@ export class PermissionsGuard implements CanActivate {
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
-    const permission = this.reflector.get<string | undefined>(REQUIRE_PERMISSION_KEY, context.getHandler());
+    // Handler first, so a route can tighten a controller-wide requirement.
+    const targets = [context.getHandler(), context.getClass()];
+    const permission = this.reflector.getAllAndOverride<string | undefined>(REQUIRE_PERMISSION_KEY, targets);
     if (!permission) {
       return true;
     }
-    const source =
-      this.reflector.get<PermissionSource | undefined>(REQUIRE_PERMISSION_SOURCE_KEY, context.getHandler()) ?? 'org';
+    const source = this.reflector.getAllAndOverride<PermissionSource | undefined>(REQUIRE_PERMISSION_SOURCE_KEY, targets) ?? 'org';
     const request = context.switchToHttp().getRequest<AuthenticatedRequest>();
     const userId = requireUserId(request);
     const { orgId, projectId } = await this.resolveScope(source, request);
@@ -47,6 +48,26 @@ export class PermissionsGuard implements CanActivate {
 
     if (source === 'org') {
       return { orgId: this.requireParam(params, 'orgId') };
+    }
+
+    if (source === 'query') {
+      const orgId = (request.query as Record<string, unknown>).orgId;
+      if (typeof orgId !== 'string' || !orgId) {
+        throw new BadRequestException('orgId is required');
+      }
+      return { orgId };
+    }
+
+    if (source === 'task') {
+      const taskId = this.requireParam(params, 'taskId');
+      const result = await this.pool.query<{ org_id: string; project_id: string }>(
+        `SELECT p.org_id, t.project_id FROM tasks t JOIN projects p ON p.id = t.project_id WHERE t.id = $1`,
+        [taskId],
+      );
+      if (result.rows.length === 0) {
+        throw new NotFoundException('Task not found');
+      }
+      return { orgId: result.rows[0].org_id, projectId: result.rows[0].project_id };
     }
 
     if (source === 'body') {
@@ -71,7 +92,7 @@ export class PermissionsGuard implements CanActivate {
     // team — team-scope permissions (team:manage etc.) resolve purely from
     // the org-role floor today; team_members has no per-member role column
     // to layer a team-specific assignment on top of (see docs/architecture/
-    // access-and-inheritance.md's known-gap note), so no projectId-style
+    // docs/architecture/06-access-and-inheritance.md's known-gap note), so no projectId-style
     // extra context is needed here beyond the resolved orgId.
     const teamId = this.requireParam(params, 'teamId');
     const result = await this.pool.query<{ org_id: string }>(`SELECT org_id FROM teams WHERE id = $1`, [teamId]);

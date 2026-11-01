@@ -8,9 +8,9 @@ import { LlmConfigService } from '../llm-config/llm-config.service';
 import { PaymentRequiredException } from '../common/payment-required.exception';
 
 // RetrievalService gets embedTexts/synthesizeAnswer/retrieveContext via the
-// SHARED_LLM DI token rather than importing @aetherintel/shared directly —
+// SHARED_LLM DI token rather than importing @pacer/shared directly —
 // see shared-llm.provider.ts's own comment for why (apps/api is CommonJS,
-// @aetherintel/shared is pure ESM; Jest can't execute the real dynamic
+// @pacer/shared is pure ESM; Jest can't execute the real dynamic
 // import() that bridges them without --experimental-vm-modules). Supplying
 // a fake gateway below means the real factory never runs under Jest at all.
 // The actual pgvector/graph-traversal/merge-rank logic now lives in
@@ -98,7 +98,7 @@ describe('RetrievalService', () => {
 
       await service.synthesize('q', { text: 'ctx', citations: [] }, 'proj-1', 'user-1');
 
-      expect(checkQuota).toHaveBeenCalledWith(expect.anything(), 'proj-1');
+      expect(checkQuota).toHaveBeenCalledWith(expect.anything(), 'proj-1', false);
     });
 
     it('returns the raw context unsynthesized on LLM failure (NFR-3.2)', async () => {

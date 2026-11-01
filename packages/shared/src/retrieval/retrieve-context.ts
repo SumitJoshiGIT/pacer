@@ -8,6 +8,7 @@ import { embedTexts } from "../llm/voyage-client.js";
 const TOP_K = 8;
 const MAX_GRAPH_ROWS = 20;
 const MAX_CONTEXT_CHARS = 12000;
+const MAX_BLOCK_CHARS = 3000;
 
 export interface RetrievalCitation {
   id: string;
@@ -110,7 +111,7 @@ export async function retrieveContext(
       sourceType: row.source_type,
       path: typeof row.metadata?.path === "string" ? row.metadata.path : undefined
     },
-    text: `[source: ${row.embedding_id}] (${row.source_type})\n${row.text}`
+    text: `[source: ${row.embedding_id}] (${row.source_type})\n${neutralizeSourceTags(row.text)}`
   }));
   for (const block of blocks) {
     alreadyCited.add(block.citation.id);
@@ -142,7 +143,7 @@ async function fetchPinnedBlocks(pool: Pool, repositoryId: string, ids: string[]
       sourceType: row.source_type,
       path: typeof row.metadata?.path === "string" ? row.metadata.path : undefined
     },
-    text: `[source: ${row.embedding_id}] (${row.source_type}, pinned by user)\n${row.text}`
+    text: `[source: ${row.embedding_id}] (${row.source_type}, pinned by user)\n${neutralizeSourceTags(row.text)}`
   }));
 
   const stillMissing = ids.filter((id) => !blocks.some((block) => block.citation.id === id));
@@ -238,16 +239,28 @@ async function gatherGraphContext(pool: Pool, embeddingIds: string[], alreadyCit
   return blocks;
 }
 
+// Stored text is written by anyone who can comment on a repository, so it must
+// not be able to pose as a citation of something else.
+function neutralizeSourceTags(text: string): string {
+  return text.replace(/\[source:/gi, "(source:");
+}
+
+/**
+ * Long documents are cut rather than dropped, and one that still doesn't fit
+ * is skipped rather than ending the loop: with a `break`, a single huge top
+ * hit used to leave the model with no context at all.
+ */
 function mergeAndRank(blocks: ContextBlock[]): RetrievedContext {
   let remaining = MAX_CONTEXT_CHARS;
   const included: ContextBlock[] = [];
 
   for (const block of blocks) {
-    if (block.text.length > remaining) {
-      break;
+    const text = block.text.length > MAX_BLOCK_CHARS ? `${block.text.slice(0, MAX_BLOCK_CHARS)}…` : block.text;
+    if (text.length > remaining) {
+      continue;
     }
-    included.push(block);
-    remaining -= block.text.length;
+    included.push({ ...block, text });
+    remaining -= text.length;
   }
 
   return {

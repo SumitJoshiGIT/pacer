@@ -187,7 +187,7 @@ describe('LeaderService', () => {
           'actor-1'
         );
 
-        expect(synthesize).toHaveBeenCalledWith('status?', { text: '', citations: [] }, 'proj-1', 'actor-1', 'inst-follower');
+        expect(synthesize).toHaveBeenCalledWith('status?', { text: expect.stringContaining('coordination question'), citations: [] }, 'proj-1', 'actor-1', 'inst-follower');
         expect(recordUsage).toHaveBeenCalledWith(expect.anything(), {
           projectId: 'proj-1',
           provider: 'claude',
@@ -204,6 +204,7 @@ describe('LeaderService', () => {
         query.mockResolvedValueOnce({ rows: [{ '?column?': 1 }] });
         query.mockResolvedValueOnce({ rows: [clarificationRow] }); // INSERT
         synthesize.mockResolvedValueOnce({ synthesized: false, context: '', citations: [] });
+        query.mockResolvedValueOnce({ rows: [] }); // UPDATE ... 'expired'
 
         await expect(
           service.createClarificationRequest('proj-1', { targetInstanceId: 'inst-follower', question: 'status?' } as never, 'actor-1')

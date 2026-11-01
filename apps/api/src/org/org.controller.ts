@@ -29,8 +29,8 @@ export class OrgController {
   ) {}
 
   @Get()
-  findAll(@Query() query: FindOrgsQueryDto) {
-    return this.orgService.findAll(query);
+  findAll(@Query() query: FindOrgsQueryDto, @Req() req: AuthenticatedRequest) {
+    return this.orgService.findAll(query, requireUserId(req));
   }
 
   // No permission check — creating an org has no org context to check
@@ -86,8 +86,9 @@ export class OrgController {
     @Param('orgId') orgId: string,
     @Param('userId') userId: string,
     @Body() dto: UpdateOrgMemberDto,
+    @Req() req: AuthenticatedRequest,
   ) {
-    return this.orgService.updateMember(orgId, userId, dto);
+    return this.orgService.updateMember(orgId, userId, dto, requireUserId(req));
   }
 
   @RequirePermission('org:members:manage')

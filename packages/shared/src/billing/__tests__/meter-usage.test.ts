@@ -30,17 +30,41 @@ describe("checkQuota", () => {
     await expect(checkQuota(pool as never, "proj-1")).resolves.toEqual({ allowed: true });
   });
 
-  it("allows an org that has never engaged with billing (no subscription row)", async () => {
+  it("refuses platform spend for an org with no subscription", async () => {
     const pool = makePool([{ rows: [{ org_id: "org-1" }] }, { rows: [] }]);
+    await expect(checkQuota(pool as never, "proj-1")).resolves.toMatchObject({ allowed: false });
+  });
+
+  it("refuses an org whose subscription has no plan chosen yet", async () => {
+    const pool = makePool([{ rows: [{ org_id: "org-1" }] }, { rows: [{ ...activeState, plan_id: null, credit_balance_cents: "0" }] }]);
+    await expect(checkQuota(pool as never, "proj-1")).resolves.toMatchObject({ allowed: false });
+  });
+
+  it.each(["past_due", "cancelled", "inactive"])("refuses a %s subscription, however much allowance is left", async (status) => {
+    const pool = makePool([{ rows: [{ org_id: "org-1" }] }, { rows: [{ ...activeState, status }] }]);
+    await expect(checkQuota(pool as never, "proj-1")).resolves.toMatchObject({ allowed: false, reason: expect.stringContaining("isn't active") });
+  });
+
+  it("lets prepaid credit keep working with no live subscription", async () => {
+    const pool = makePool([{ rows: [{ org_id: "org-1" }] }, { rows: [{ ...activeState, status: "cancelled", credit_balance_cents: "100" }] }]);
     await expect(checkQuota(pool as never, "proj-1")).resolves.toEqual({ allowed: true });
   });
 
-  it("allows an org whose subscription has no plan chosen yet", async () => {
-    const pool = makePool([
-      { rows: [{ org_id: "org-1" }] },
-      { rows: [{ ...activeState, plan_id: null, token_allowance: null, token_price_paise: null }] }
-    ]);
+  it("allows a call on the org's own key without reading billing at all", async () => {
+    const pool = makePool([]);
+    await expect(checkQuota(pool as never, "proj-1", true)).resolves.toEqual({ allowed: true });
+    expect(pool.query).not.toHaveBeenCalled();
+  });
+
+  it("allows a project whose default instance is the org's own", async () => {
+    const pool = makePool([{ rows: [{ org_id: "org-1", default_llm_instance_id: "inst-1" }] }]);
     await expect(checkQuota(pool as never, "proj-1")).resolves.toEqual({ allowed: true });
+  });
+
+  it("is lifted by BILLING_ENFORCEMENT=off", async () => {
+    vi.stubEnv("BILLING_ENFORCEMENT", "off");
+    await expect(checkQuota(makePool([]) as never, "proj-1")).resolves.toEqual({ allowed: true });
+    vi.unstubAllEnvs();
   });
 
   it("allows usage while allowance remains", async () => {
@@ -75,15 +99,15 @@ describe("checkQuota", () => {
     expect(result.allowed).toBe(false);
   });
 
-  it("lazily flips a stale trial to active before checking quota", async () => {
+  it("ends a stale trial as past_due, not active: only a payment activates", async () => {
     const pastTrial = new Date(Date.now() - 1000).toISOString();
     const pool = makePool([
       { rows: [{ org_id: "org-1" }] },
       { rows: [{ ...activeState, status: "trialing", trial_ends_at: pastTrial }] },
-      { rows: [] } // the UPDATE ... SET status = 'active'
+      { rows: [] } // the UPDATE ... SET status = 'past_due'
     ]);
-    await checkQuota(pool as never, "proj-1");
-    const updateCall = findCall(pool.query, "SET status = 'active'");
+    await expect(checkQuota(pool as never, "proj-1")).resolves.toMatchObject({ allowed: false });
+    const updateCall = findCall(pool.query, "SET status = 'past_due'");
     expect(updateCall?.[1]).toEqual(["org-1"]);
   });
 

@@ -46,9 +46,25 @@ A person's effective permission set for a given scope is the **union**, never an
 
 `PermissionsGuard` (`apps/api/src/common/authorization/permissions.guard.ts`) calls this and checks the route's required key is in the result. `@RequirePermission(key, source)` (`permissions.decorator.ts`) is the direct successor to `@RequireOrgRole` — same opt-in-per-route shape, same `source` resolution (`org` / `project` / `team` / `body`), just checking a specific capability instead of a role-name allow-list. Every controller that used `OrgRolesGuard` (`org`, `project`, `team` + `org-teams`, both invitation controllers) has been migrated; the old guard and decorator are deleted.
 
-## What's newly gated that wasn't before
+## How routes are protected {#route-protection}
 
-Every previously-open `GET` on these controllers (`GET /orgs/:orgId`, `GET /orgs/:orgId/members`, `GET /projects/:projectId`, `GET /projects/:projectId/members`, `GET /projects/:projectId/teams`, `GET /projects/:projectId/team-members`, `GET /teams/:teamId`, `GET /teams/:teamId/members`, and the two invitation list endpoints) now requires the matching `*:read` permission. Before this pass, any authenticated user — member or not — could read any org's/project's/team's roster. Every built-in role gets read access to its own scope by default, so in practice this only removes access from people who weren't members to begin with.
+Every route either declares a permission with `@RequirePermission` or appears in an exemption list with its reason, in `src/common/authorization/route-authorization.spec.ts`. That test reads all controllers, so a new route with neither fails CI. It also fails if a declared permission has no `PermissionsGuard` to enforce it. A controller-level `@RequirePermission` applies to all its routes, and a route's own decorator overrides it.
+
+| Resource | Read | Write |
+| --- | --- | --- |
+| Graph, repository, chat, retrieval | `project:read` | n/a |
+| Tasks | `project:read` | `project:tasks:manage` (includes developers) |
+| Reports | `org:read` | `org:reports:manage` |
+
+**The project floor.** Anyone on a project gets `project:read`, even with no role assigned: an accepted invite or team grant has a `NULL` `role_id`, and an external collaborator has no org role to fall back on.
+
+**List routes** are scoped by query, not by permission. `GET /orgs` returns the caller's orgs. `GET /projects` returns projects they can open. `GET /users` searches people they share an org with, and finds anyone else only by exact email or handle, which is what inviting an outsider needs.
+
+**Assigning roles.** `org:members:manage` lets you manage people, not grant power you lack. Anything assigned must be a subset of your own permissions, and only someone with `org:manage` can change an admin, so a Lead can't promote themselves. An org must keep at least one admin.
+
+**Leaving an org** removes that person's team memberships and project memberships in that org too. External collaborators who were never org members are unaffected.
+
+**Roles belong to one org.** Every role route checks that the role belongs to the org in the URL.
 
 ## Managing roles
 

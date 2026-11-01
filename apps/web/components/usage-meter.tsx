@@ -11,7 +11,7 @@ const defaultFormat = (n: number) => n.toLocaleString();
 
 // Fill color shifts as usage approaches the limit, reusing the same
 // semantic tokens as StatusChip so "near limit" reads consistently with
-// every other warning/error state in the product (design-strategy.md).
+// every other warning/error state in the product (docs/frontend/11-design-strategy.md).
 export function UsageMeter({ label, current, limit, formatValue = defaultFormat }: UsageMeterProps) {
   const percent = Math.min(100, (current / limit) * 100);
   const nearLimit = current >= limit || percent >= 80;

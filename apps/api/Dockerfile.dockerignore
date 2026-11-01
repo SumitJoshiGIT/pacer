@@ -22,7 +22,7 @@ npm-debug.log
 # apps/worker and apps/web are excluded completely (not just their
 # package.json) — apps/api has no dependency on either, and this fully
 # excludes them from `COPY . .` too, not only from the earlier manifest
-# copy. That matters: `pnpm install --filter "@aetherintel/api..."` alone
+# copy. That matters: `pnpm install --filter "@pacer/api..."` alone
 # does NOT stop pnpm from resolving+fetching an unrelated project's deps
 # into the shared content-addressable store when that project's manifest
 # is merely present but out-of-scope (verified empirically — Next.js still
@@ -55,3 +55,10 @@ apps/web
 .env.*
 **/.env
 **/.env.*
+
+# Dev-only: seed accounts with a shared password, scratch space and notes.
+infra/postgres/dev-seed
+tmp
+.dev
+research
+commits.txt

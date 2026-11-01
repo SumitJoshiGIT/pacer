@@ -1,12 +1,13 @@
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { ForbiddenException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Pool } from 'pg';
 import type { Queue } from 'bullmq';
-import type { IngestionJob } from '@aetherintel/shared';
+import type { IngestionJob, RepositorySyncJob } from '@pacer/shared';
 import { PG_POOL } from '../database/database.module';
-import { INGESTION_QUEUE } from '../queue/queue.module';
+import { INGESTION_QUEUE, REPOSITORY_SYNC_QUEUE } from '../queue/queue.module';
 import { throwOnPgWriteError } from '../database/pg-errors';
 import { AddRepositoryDto } from './dto/add-repository.dto';
+import { SHARED_GITHUB, type SharedGithubGateway } from './shared-github.provider';
 import {
   GithubRepoCandidate,
   IngestionEventSummary,
@@ -22,6 +23,10 @@ interface RepositoryRow {
   installation_id: string;
   state: RepositoryState;
   head_sha: string | null;
+  default_branch: string | null;
+  last_synced_at: string | null;
+  history_completed_at: string | null;
+  sync_error: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -35,6 +40,10 @@ function mapRepositoryRow(row: RepositoryRow): Repository {
     installationId: row.installation_id,
     state: row.state,
     headSha: row.head_sha ?? undefined,
+    defaultBranch: row.default_branch ?? undefined,
+    lastSyncedAt: row.last_synced_at ?? undefined,
+    historyCompletedAt: row.history_completed_at ?? undefined,
+    syncError: row.sync_error ?? undefined,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -69,6 +78,7 @@ function mapIngestionEventRow(row: IngestionEventRow): IngestionEventSummary {
 // acceptable here since a lost token just means the user reconnects, not a
 // security or data-loss issue. TTL bounds growth from abandoned attempts.
 const INSTALL_SESSION_TTL_MS = 15 * 60 * 1000;
+const INSTALL_CLOCK_SKEW_MS = 60 * 1000;
 const installSessions = new Map<string, { projectId: string; createdAt: number }>();
 
 function pruneExpiredSessions(): void {
@@ -82,9 +92,13 @@ function pruneExpiredSessions(): void {
 
 @Injectable()
 export class GithubService {
+  private readonly logger = new Logger(GithubService.name);
+
   constructor(
     @Inject(PG_POOL) private readonly pool: Pool,
     @Inject(INGESTION_QUEUE) private readonly ingestionQueue: Queue<IngestionJob>,
+    @Inject(REPOSITORY_SYNC_QUEUE) private readonly repositorySyncQueue: Queue<RepositorySyncJob>,
+    @Inject(SHARED_GITHUB) private readonly sharedGithub: SharedGithubGateway,
   ) {}
 
   private get appSlug(): string {
@@ -146,17 +160,49 @@ export class GithubService {
       session.projectId,
     ]);
     const orgId = projectResult.rows[0]?.org_id;
-
-    if (orgId) {
-      await this.pool.query(
-        `INSERT INTO github_installations (installation_id, org_id)
-         VALUES ($1, $2)
-         ON CONFLICT (installation_id) DO UPDATE SET org_id = $2, updated_at = now()`,
-        [installationId, orgId],
-      );
+    const projectUrl = `${webOrigin}/dashboard/projects/${session.projectId}`;
+    if (!orgId) {
+      return `${projectUrl}?github_setup=complete`;
     }
 
-    return `${webOrigin}/dashboard/projects/${session.projectId}?github_setup=complete`;
+    return `${projectUrl}?github_setup=${await this.linkInstallation(installationId, orgId, session.createdAt)}`;
+  }
+
+  /**
+   * `installation_id` arrives as a browser query parameter, so anyone holding
+   * a state token can put any id here. It therefore proves nothing alone:
+   *
+   * - An installation already linked to another org is never moved.
+   * - Claiming an unlinked one requires GitHub to report it was created after
+   *   this install flow began. A pre-existing installation can't pass, even
+   *   one that's unlinked because its webhook arrived first and nobody
+   *   finished setup.
+   *
+   * What's left is a narrow race over an installation created in the same
+   * window; Chapter 8 covers it.
+   */
+  private async linkInstallation(installationId: string, orgId: string, flowStartedAt: number): Promise<'complete' | 'denied' | 'unverified'> {
+    const existing = await this.pool.query<{ org_id: string | null }>(
+      `SELECT org_id FROM github_installations WHERE installation_id = $1`,
+      [installationId],
+    );
+    const linkedOrg = existing.rows[0]?.org_id;
+    if (linkedOrg === orgId) return 'complete';
+    if (linkedOrg) return 'denied';
+
+    const installation = await this.sharedGithub.getAppInstallation(installationId);
+    if (!installation) return 'denied';
+    if (new Date(installation.createdAt).getTime() < flowStartedAt - INSTALL_CLOCK_SKEW_MS) return 'unverified';
+
+    // The WHERE closes the gap between the read above and this write.
+    const claimed = await this.pool.query(
+      `INSERT INTO github_installations (installation_id, org_id)
+       VALUES ($1, $2)
+       ON CONFLICT (installation_id) DO UPDATE SET org_id = $2, updated_at = now()
+         WHERE github_installations.org_id IS NULL`,
+      [installationId, orgId],
+    );
+    return claimed.rowCount === 0 ? 'denied' : 'complete';
   }
 
   /**
@@ -230,6 +276,9 @@ export class GithubService {
     };
     // deliveryId as the BullMQ jobId gives free producer-side dedup — .add()
     // with an existing jobId is a no-op, so a retried claim can't double-enqueue.
+    // A redelivery of a failed event has to actually run again, and BullMQ
+    // ignores an add whose id still belongs to the retained failed job.
+    await this.ingestionQueue.remove(deliveryId);
     await this.ingestionQueue.add('github-event', job, { jobId: deliveryId });
   }
 
@@ -325,19 +374,61 @@ export class GithubService {
   }
 
   async addRepository(projectId: string, dto: AddRepositoryDto): Promise<Repository> {
+    await this.assertRepositoryAvailable(projectId, dto);
+
+    let repository: Repository;
     try {
       const result = await this.pool.query<RepositoryRow>(
         `INSERT INTO repositories (project_id, github_repo_id, full_name, installation_id)
          VALUES ($1, $2, $3, $4) RETURNING *`,
         [projectId, dto.githubRepoId, dto.fullName, dto.installationId],
       );
-      return mapRepositoryRow(result.rows[0]);
+      repository = mapRepositoryRow(result.rows[0]);
     } catch (err) {
       throwOnPgWriteError(err, {
         conflict: 'This repository is already connected to a project',
         missingRef: 'Project not found',
       });
     }
+
+    // The connection itself succeeded, so a Redis failure here isn't the
+    // caller's error: the worker's periodic sweep will pick the repo up.
+    await this.enqueueSync(repository.id, 'connect').catch((err) => {
+      this.logger.warn(`Could not enqueue first sync for ${repository.id}: ${err instanceof Error ? err.message : String(err)}`);
+    });
+    return repository;
+  }
+
+  // Connecting starts a full index using dto.installationId's token, so the
+  // pairing must come from this project's own org rather than the client: the
+  // repo has to be one GitHub told us that org's installation can reach.
+  private async assertRepositoryAvailable(projectId: string, dto: AddRepositoryDto): Promise<void> {
+    const result = await this.pool.query(
+      `SELECT 1
+         FROM github_installations gi
+         JOIN projects p ON p.org_id = gi.org_id
+        WHERE p.id = $1
+          AND gi.installation_id::text = $2
+          AND gi.available_repos @> jsonb_build_array(jsonb_build_object('githubRepoId', $3::text))`,
+      [projectId, dto.installationId, dto.githubRepoId],
+    );
+    if (result.rows.length === 0) {
+      throw new ForbiddenException('This repository is not available to this project');
+    }
+  }
+
+  /** Asks for a sync now. A no-op if one is already queued for this repo. */
+  async requestSync(projectId: string): Promise<void> {
+    const repository = await this.getRepository(projectId);
+    if (!repository) {
+      throw new NotFoundException('No repository connected to this project');
+    }
+    await this.enqueueSync(repository.id, 'manual');
+  }
+
+  private async enqueueSync(repositoryId: string, reason: RepositorySyncJob['reason']): Promise<void> {
+    // The jobId collapses concurrent requests into one sync.
+    await this.repositorySyncQueue.add('sync', { repositoryId, reason }, { jobId: `sync-${repositoryId}` });
   }
 
   async removeRepository(projectId: string): Promise<void> {

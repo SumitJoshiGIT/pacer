@@ -195,8 +195,8 @@ export class RoleService {
     }
   }
 
-  async update(roleId: string, dto: UpdateRoleDto): Promise<Role> {
-    const role = await this.findOne(roleId);
+  async update(orgId: string, roleId: string, dto: UpdateRoleDto): Promise<Role> {
+    const role = await this.findInOrg(orgId, roleId);
     if (role.isSystem) {
       throw new BadRequestException('Built-in roles cannot be renamed or edited');
     }
@@ -220,8 +220,8 @@ export class RoleService {
     return mapRoleRow(result.rows[0]);
   }
 
-  async remove(roleId: string): Promise<void> {
-    const role = await this.findOne(roleId);
+  async remove(orgId: string, roleId: string): Promise<void> {
+    const role = await this.findInOrg(orgId, roleId);
     if (role.isSystem) {
       throw new BadRequestException('Built-in roles cannot be deleted');
     }
@@ -240,6 +240,21 @@ export class RoleService {
     await this.pool.query(`DELETE FROM roles WHERE id = $1`, [roleId]);
   }
 
+  // Routes authorize against the org in the URL, so a role id from anywhere
+  // else has to read as not found, or an admin of one org could edit another's.
+  async findInOrg(orgId: string, roleId: string): Promise<Role> {
+    const role = await this.findOne(roleId);
+    if (role.orgId !== orgId) {
+      throw new NotFoundException('Role not found');
+    }
+    return role;
+  }
+
+  async getRolePermissionKeysInOrg(orgId: string, roleId: string): Promise<string[]> {
+    await this.findInOrg(orgId, roleId);
+    return this.getRolePermissionKeys(roleId);
+  }
+
   async getRolePermissionKeys(roleId: string): Promise<string[]> {
     const result = await this.pool.query<{ key: string }>(
       `SELECT p.key FROM role_permissions rp JOIN permissions p ON p.id = rp.permission_id WHERE rp.role_id = $1`,
@@ -248,8 +263,8 @@ export class RoleService {
     return result.rows.map((r) => r.key);
   }
 
-  async setRolePermissions(roleId: string, permissionKeys: string[]): Promise<string[]> {
-    const role = await this.findOne(roleId);
+  async setRolePermissions(orgId: string, roleId: string, permissionKeys: string[]): Promise<string[]> {
+    const role = await this.findInOrg(orgId, roleId);
     if (role.isSystem) {
       throw new BadRequestException("Built-in roles' permissions cannot be changed");
     }
@@ -297,14 +312,32 @@ export class RoleService {
   // given scope, never an override — a strict superset of what
   // OrgRolesGuard used to check (org role alone), so migrating a route to
   // @RequirePermission never makes it *more* restrictive than it already
-  // was. See docs/architecture/access-and-inheritance.md.
+  // was. See docs/architecture/06-access-and-inheritance.md.
   async getEffectivePermissions(userId: string, ctx: { orgId: string; projectId?: string }): Promise<Set<string>> {
     const roleIds = await this.getEffectiveRoleIds(userId, ctx);
     const permissions = new Set<string>();
     for (const roleId of roleIds) {
       for (const key of await this.getRolePermissionKeys(roleId)) permissions.add(key);
     }
+    // Being on a project means being able to see it, even with no role
+    // assigned: an accepted invite or team grant has a NULL role_id, and an
+    // external collaborator has no org role to fall back on.
+    if (ctx.projectId && !permissions.has('project:read') && (await this.isProjectParticipant(userId, ctx.projectId))) {
+      permissions.add('project:read');
+    }
     return permissions;
+  }
+
+  private async isProjectParticipant(userId: string, projectId: string): Promise<boolean> {
+    const result = await this.pool.query(
+      `SELECT 1 FROM project_members WHERE project_id = $1 AND user_id = $2
+       UNION ALL
+       SELECT 1 FROM project_teams pt JOIN team_members tm ON tm.team_id = pt.team_id
+        WHERE pt.project_id = $1 AND tm.user_id = $2
+       LIMIT 1`,
+      [projectId, userId],
+    );
+    return result.rows.length > 0;
   }
 
   /**

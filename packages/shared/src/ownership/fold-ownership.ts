@@ -29,14 +29,52 @@ interface AuthorWeight {
 
 const KNOWLEDGE_ISLAND_THRESHOLD = 0.95;
 
+export interface TreeNodeHistoryRow {
+  path: string;
+  node_type: string;
+  node_hash: string;
+  metrics: Record<string, unknown> | null;
+}
+
+export interface FoldedFileEntry {
+  path: string;
+  nodeType: string;
+  nodeHash: string;
+  metrics: Record<string, unknown> | null;
+}
+
 /**
- * Folds a repository's full chronological history into per-file authorship
- * shares — FR-5.3 / Chapter 16 Design 3. Mirrors foldFileTree's presence
- * semantics exactly (delete on 'removed', carry state across 'renamed') so
- * a path's weight map exists if and only if foldFileTree would consider it
- * currently present; this fold just does one extra thing per row, adding
- * that row's diff size to a per-author weight instead of only overwriting
- * the latest node. Weight uses `additions` as a proxy for "wrote this" —
+ * Folds tree_nodes rows of the 'sync' stream (each row one file's change in
+ * one sync delta: added/modified/removed/renamed) into the repository's
+ * current file set. Callers must pass only kind = 'sync' rows, in sync order.
+ * Lives here, not in apps/api, because the worker diffs against the same
+ * fold when computing the next delta.
+ */
+export function foldFileTree(rows: TreeNodeHistoryRow[]): FoldedFileEntry[] {
+  const tree = new Map<string, FoldedFileEntry>();
+  for (const row of rows) {
+    const status = typeof row.metrics?.status === "string" ? row.metrics.status : undefined;
+    const previousPath = typeof row.metrics?.previousPath === "string" ? row.metrics.previousPath : undefined;
+
+    if (status === "removed") {
+      tree.delete(row.path);
+      continue;
+    }
+    if (status === "renamed" && previousPath) {
+      tree.delete(previousPath);
+    }
+    tree.set(row.path, { path: row.path, nodeType: row.node_type, nodeHash: row.node_hash, metrics: row.metrics });
+  }
+  return [...tree.values()].sort((a, b) => a.path.localeCompare(b.path));
+}
+
+/**
+ * Folds a repository's kind = 'commit' history into per-file authorship
+ * shares — FR-5.3 / Chapter 16 Design 3. 'removed' and 'renamed' move weight
+ * the way foldFileTree moves presence, but commit rows are only as complete
+ * as the history walk, so they can't decide what exists: pass `currentPaths`
+ * (from the 'sync' stream) and only those paths are reported.
+ * A current file with no recorded commits simply has no entry. Weight uses `additions` as a proxy for "wrote this" —
  * deliberately not lines-of-code or commit count, which are the exact
  * gameable metrics this design is reacting to (see Chapter 16).
  *
@@ -52,7 +90,7 @@ const KNOWLEDGE_ISLAND_THRESHOLD = 0.95;
  * earlier, now-gone version. Pre-rename history transfers across a rename
  * (the content is the same file), but pre-deletion history does not.
  */
-export function foldOwnership(rows: OwnershipHistoryRow[]): OwnershipEntry[] {
+export function foldOwnership(rows: OwnershipHistoryRow[], currentPaths?: ReadonlySet<string>): OwnershipEntry[] {
   const weights = new Map<string, Map<string, AuthorWeight>>();
 
   for (const row of rows) {
@@ -83,6 +121,7 @@ export function foldOwnership(rows: OwnershipHistoryRow[]): OwnershipEntry[] {
 
   const entries: OwnershipEntry[] = [];
   for (const [path, pathWeights] of weights) {
+    if (currentPaths && !currentPaths.has(path)) continue;
     const total = [...pathWeights.values()].reduce((sum, w) => sum + w.weight, 0) || 1;
     const owners = [...pathWeights.values()]
       .map((w) => ({ authorName: w.authorName, authorEmail: w.authorEmail, share: w.weight / total }))
@@ -142,8 +181,8 @@ function pathPrefixOf(path: string): string {
  * score-sorted response would read as exactly the leaderboard NFR-4.1
  * exists to prevent.
  */
-export function foldImpact(rows: OwnershipHistoryRow[]): ImpactEntry[] {
-  const ownership = foldOwnership(rows);
+export function foldImpact(rows: OwnershipHistoryRow[], currentPaths?: ReadonlySet<string>): ImpactEntry[] {
+  const ownership = foldOwnership(rows, currentPaths);
   const distinctOwnerCountByPath = new Map<string, number>();
   for (const entry of ownership) {
     distinctOwnerCountByPath.set(entry.path, entry.owners.length);
@@ -220,7 +259,7 @@ export async function getPathOwners(pool: Pool, repositoryId: string, path: stri
     `SELECT tn.path, tn.node_type, tn.node_hash, tn.metrics, ct.author_name, ct.author_email
        FROM commit_trees ct
        JOIN tree_nodes tn ON tn.commit_tree_id = ct.id
-      WHERE ct.repository_id = $1 AND tn.node_type = 'file' AND tn.path = $2
+      WHERE ct.repository_id = $1 AND ct.kind = 'commit' AND tn.node_type = 'file' AND tn.path = $2
       ORDER BY ct.authored_at ASC NULLS FIRST, ct.id ASC`,
     [repositoryId, path]
   );

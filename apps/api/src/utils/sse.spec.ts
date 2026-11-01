@@ -1,5 +1,5 @@
 import type { Response } from 'express';
-import { streamSynthesizeOutcome } from './sse';
+import { citationsUsedIn, streamSynthesizeOutcome } from './sse';
 import type { SynthesizeOutcome } from '../retrieval/interfaces/retrieval.interface';
 
 function makeFakeResponse() {
@@ -65,9 +65,9 @@ describe('streamSynthesizeOutcome', () => {
     expect(writes).toEqual([
       `event: token\ndata: ${JSON.stringify({ text: 'Hello' })}\n\n`,
       `event: token\ndata: ${JSON.stringify({ text: ' world' })}\n\n`,
-      `event: done\ndata: ${JSON.stringify({ citations: [{ id: 'e1', sourceType: 'pr' }] })}\n\n`,
+      `event: done\ndata: ${JSON.stringify({ citations: [] })}\n\n`,
     ]);
-    expect(result).toEqual({ synthesized: true, text: 'Hello world', citations: [{ id: 'e1', sourceType: 'pr' }] });
+    expect(result).toEqual({ synthesized: true, text: 'Hello world', citations: [] });
   });
 
   it('writes an error event but still returns the partial buffered text as a real (interrupted) synthesis', async () => {
@@ -90,5 +90,11 @@ describe('streamSynthesizeOutcome', () => {
     expect(writes[1]).toBe(`event: error\ndata: ${JSON.stringify({ message: 'stream interrupted' })}\n\n`);
     expect(result).toEqual({ synthesized: true, text: 'partial', citations: [] });
     expect(res.end).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports only the citations the answer actually used', () => {
+    const cited = { id: 'e1', sourceType: 'pr' as const };
+    const unused = { id: 'e2', sourceType: 'pr' as const };
+    expect(citationsUsedIn('See [source: e1].', [cited, unused])).toEqual([cited]);
   });
 });

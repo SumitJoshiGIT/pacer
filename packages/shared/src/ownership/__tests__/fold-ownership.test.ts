@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { foldImpact, foldOwnership, getPathOwners, type OwnershipHistoryRow } from "../fold-ownership.js";
+import { foldFileTree, foldImpact, foldOwnership, getPathOwners, type OwnershipHistoryRow } from "../fold-ownership.js";
 
 describe("foldOwnership", () => {
   const row = (overrides: Partial<OwnershipHistoryRow>): OwnershipHistoryRow => ({
@@ -158,5 +158,77 @@ describe("getPathOwners", () => {
     const owners = await getPathOwners({ query } as never, "repo-1", "src/a.ts");
 
     expect(owners).toEqual([{ authorName: "Ada", authorEmail: "ada@example.com", share: 1 }]);
+  });
+});
+
+describe("foldFileTree", () => {
+  it("accumulates files added across multiple commits", () => {
+    const files = foldFileTree([
+      { path: "a.ts", node_type: "file", node_hash: "blob-a", metrics: { status: "added" } },
+      { path: "b.ts", node_type: "file", node_hash: "blob-b", metrics: { status: "added" } },
+    ]);
+    expect(files.map((f) => f.path)).toEqual(["a.ts", "b.ts"]);
+  });
+
+  it("removes a file when a later commit deletes it", () => {
+    const files = foldFileTree([
+      { path: "a.ts", node_type: "file", node_hash: "blob-a", metrics: { status: "added" } },
+      { path: "a.ts", node_type: "file", node_hash: "blob-a", metrics: { status: "removed" } },
+    ]);
+    expect(files).toEqual([]);
+  });
+
+  it("replaces the old path with the new one on rename", () => {
+    const files = foldFileTree([
+      { path: "old.ts", node_type: "file", node_hash: "blob-1", metrics: { status: "added" } },
+      { path: "new.ts", node_type: "file", node_hash: "blob-1", metrics: { status: "renamed", previousPath: "old.ts" } },
+    ]);
+    expect(files).toEqual([{ path: "new.ts", nodeType: "file", nodeHash: "blob-1", metrics: { status: "renamed", previousPath: "old.ts" } }]);
+  });
+
+  it("nets to present when a file is deleted then re-added in a later commit", () => {
+    const files = foldFileTree([
+      { path: "a.ts", node_type: "file", node_hash: "blob-1", metrics: { status: "added" } },
+      { path: "a.ts", node_type: "file", node_hash: "blob-1", metrics: { status: "removed" } },
+      { path: "a.ts", node_type: "file", node_hash: "blob-2", metrics: { status: "added" } },
+    ]);
+    expect(files).toEqual([{ path: "a.ts", nodeType: "file", nodeHash: "blob-2", metrics: { status: "added" } }]);
+  });
+
+  it("leaves the old path in place when a rename has no previousPath recorded", () => {
+    const files = foldFileTree([
+      { path: "old.ts", node_type: "file", node_hash: "blob-1", metrics: { status: "added" } },
+      { path: "new.ts", node_type: "file", node_hash: "blob-1", metrics: { status: "renamed" } },
+    ]);
+    expect(files.map((f) => f.path)).toEqual(["new.ts", "old.ts"]);
+  });
+});
+
+describe("currentPaths gating", () => {
+  const row = (path: string, status: string, additions = 5): OwnershipHistoryRow => ({
+    path,
+    node_type: "file",
+    node_hash: "h",
+    metrics: { status, additions },
+    author_name: "Ada",
+    author_email: "ada@example.com"
+  });
+
+  it("omits paths the commit stream believes exist but the current tree doesn't", () => {
+    const entries = foldOwnership([row("kept.ts", "added"), row("gone.ts", "added")], new Set(["kept.ts"]));
+    expect(entries.map((e) => e.path)).toEqual(["kept.ts"]);
+  });
+
+  it("omits current files with no recorded commits instead of inventing an owner", () => {
+    expect(foldOwnership([row("a.ts", "added")], new Set(["a.ts", "older-than-window.ts"])).map((e) => e.path)).toEqual(["a.ts"]);
+  });
+
+  it("drops those paths from impact too", () => {
+    const entries = foldImpact([row("src/kept.ts", "added", 3), row("lib/gone.ts", "added", 100)], new Set(["src/kept.ts"]));
+    expect(entries.map((e) => e.pathPrefix)).toEqual(["src"]);
+  });
+
+  it("keeps the old behaviour when no gate is passed", () => {
+    expect(foldOwnership([row("a.ts", "added")]).map((e) => e.path)).toEqual(["a.ts"]);
   });
 });

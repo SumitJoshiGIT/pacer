@@ -8,6 +8,8 @@ export type PermissionSource =
   | 'org' // request.params.orgId directly
   | 'project' // request.params.projectId -> look up projects.org_id, and keep projectId itself for project-scope resolution
   | 'team' // request.params.teamId -> look up teams.org_id
+  | 'query' // request.query.orgId, for org-scoped list routes with no path param
+  | 'task' // request.params.taskId -> its project and that project's org
   | 'body'; // request.body.orgId (only POST /projects, which has no :orgId/:projectId param yet)
 
 /**
@@ -16,7 +18,7 @@ export type PermissionSource =
  * team-granted role) includes `permission`. Replaces org-roles.decorator.ts's
  * @RequireOrgRole: same opt-in-per-route shape (PermissionsGuard no-ops when
  * this metadata is absent), but checks a specific capability instead of a
- * hardcoded role-name allow-list. See docs/architecture/access-and-inheritance.md.
+ * hardcoded role-name allow-list. See docs/architecture/06-access-and-inheritance.md.
  */
 export function RequirePermission(permission: string, source: PermissionSource = 'org') {
   return applyDecorators(SetMetadata(REQUIRE_PERMISSION_KEY, permission), SetMetadata(REQUIRE_PERMISSION_SOURCE_KEY, source));

@@ -42,16 +42,12 @@ async function resolveOrgId(pool: Pool, projectId: string): Promise<string | und
 }
 
 /**
- * Lazily flips a subscription from 'trialing' to 'active' once its trial
- * window has passed — Pacer's own trial_ends_at is the real gate, not
- * Razorpay's exact trial-period semantics (unverified against a live
- * account). Same lazy-check-on-read idiom already used elsewhere in this
- * codebase (RoleService.ensureSystemRolesSeeded, InvitationService.
- * expireStalePending) — no cron job, checked wherever billing state is
- * read. Exported (not just an internal helper) so apps/api's
- * BillingService can reuse the exact same lazy trial-flip logic for
- * GET .../billing, instead of duplicating the "is the trial actually
- * over" check in two places.
+ * Lazily ends a trial whose window has passed, the same check-on-read idiom
+ * as RoleService.ensureSystemRolesSeeded, with no cron job. An ended trial
+ * becomes 'past_due', not 'active': only Razorpay confirming payment makes a
+ * subscription active, through subscription.activated or subscription.charged.
+ * Exported so apps/api's BillingService shares this rather than duplicating
+ * the "is the trial actually over" check.
  */
 export async function loadBillingState(pool: Pool, orgId: string): Promise<BillingState | undefined> {
   const result = await pool.query<BillingStateRow>(
@@ -69,10 +65,10 @@ export async function loadBillingState(pool: Pool, orgId: string): Promise<Billi
 
   let status = row.status;
   if (status === "trialing" && row.trial_ends_at && new Date(row.trial_ends_at) <= new Date()) {
-    await pool.query(`UPDATE subscriptions SET status = 'active', updated_at = now() WHERE org_id = $1 AND status = 'trialing'`, [
+    await pool.query(`UPDATE subscriptions SET status = 'past_due', updated_at = now() WHERE org_id = $1 AND status = 'trialing'`, [
       orgId
     ]);
-    status = "active";
+    status = "past_due";
   }
 
   return {
@@ -95,28 +91,42 @@ export async function loadBillingState(pool: Pool, orgId: string): Promise<Billi
  * retrieve-context.ts already exists for. apps/api's BillingService wraps
  * this with its own injected pool.
  *
- * An org that has never engaged with billing (no subscriptions row, or one
- * exists but no plan has been chosen yet) is unrestricted — this feature
- * doesn't retroactively gate every pre-existing org the moment it ships;
- * enforcement only begins once an org actually starts a trial/picks a plan.
+ * Decides whether a call may spend platform LLM tokens. A call on the org's
+ * own key spends none, so it's always allowed: pass `usesOwnKey` once the
+ * instance has been resolved and access-checked, because an unverified id from
+ * a request must not skip billing. Otherwise the project's default is checked.
+ *
+ * Prepaid credit always counts. Beyond that a call needs a subscription that's
+ * trialing or active, with allowance left. BILLING_ENFORCEMENT=off lifts all
+ * of this for local development.
  */
-export async function checkQuota(pool: Pool, projectId: string): Promise<QuotaCheckResult> {
-  const orgId = await resolveOrgId(pool, projectId);
-  if (!orgId) {
+export async function checkQuota(pool: Pool, projectId: string, usesOwnKey = false): Promise<QuotaCheckResult> {
+  if (process.env.BILLING_ENFORCEMENT === "off" || usesOwnKey) {
     return { allowed: true };
   }
 
-  const state = await loadBillingState(pool, orgId);
-  if (!state || !state.planId) {
+  const project = await pool.query<{ org_id: string; default_llm_instance_id: string | null }>(
+    `SELECT org_id, default_llm_instance_id FROM projects WHERE id = $1`,
+    [projectId]
+  );
+  const row = project.rows[0];
+  if (!row || row.default_llm_instance_id) {
     return { allowed: true };
+  }
+
+  const state = await loadBillingState(pool, row.org_id);
+  if (state && state.creditBalanceCents > 0) {
+    return { allowed: true };
+  }
+  if (!state?.planId) {
+    return { allowed: false, reason: "Start a trial or choose a plan to use AI features" };
+  }
+  if (state.status !== "trialing" && state.status !== "active") {
+    return { allowed: false, reason: "This organization's subscription isn't active" };
   }
 
   const effectiveAllowance = state.byomDiscount ? 0 : state.tokenAllowance;
-  const remainingAllowance = effectiveAllowance - state.tokenAllowanceUsed;
-  if (remainingAllowance > 0) {
-    return { allowed: true };
-  }
-  if (state.creditBalanceCents > 0) {
+  if (effectiveAllowance - state.tokenAllowanceUsed > 0) {
     return { allowed: true };
   }
   return { allowed: false, reason: "Token allowance and credit balance are both exhausted for this billing period" };

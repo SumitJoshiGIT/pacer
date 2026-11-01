@@ -1,11 +1,11 @@
 # Postman collection
 
-`aether-api.postman_collection.json` — generated from `apps/api/openapi.yaml` via
+`pacer-api.postman_collection.json` — generated from `apps/api/openapi.yaml` via
 [`openapi-to-postmanv2`](https://github.com/postmanlabs/openapi-to-postman), plus one
 hand-added folder (see below). Regenerate after changing `openapi.yaml`:
 
 ```bash
-npx openapi-to-postmanv2 -s apps/api/openapi.yaml -o apps/api/postman/aether-api.postman_collection.json -p
+npx openapi-to-postmanv2 -s apps/api/openapi.yaml -o apps/api/postman/pacer-api.postman_collection.json -p
 ```
 
 Regenerating overwrites the file, including the hand-added **Auth (Better Auth)**
@@ -14,7 +14,7 @@ this file's git history, or from `.dev/` notes, before committing a regenerated 
 
 ## Import and use
 
-1. Postman → Import → select `aether-api.postman_collection.json`.
+1. Postman → Import → select `pacer-api.postman_collection.json`.
 2. Collection variables (Collection → Variables tab):
    - `baseUrl` — defaults to `http://localhost:4000/api/v1`. Point it at a deployed
      API instead by setting it to `https://<your-api>.onrender.com/api/v1`.

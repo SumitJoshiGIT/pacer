@@ -8,3 +8,5 @@ coverage
 /tmp
 .dev
 docker-compose.override.yml
+commits.txt
+*.tsbuildinfo

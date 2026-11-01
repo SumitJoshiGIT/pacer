@@ -1,7 +1,7 @@
 import type { VoyageAIClient } from "voyageai";
 import { mockEmbedTexts } from "./mock-voyage-client.js";
 
-// voyage-code-3, 1024 dims (matryoshka default) — see llm-integration.md §1 for
+// voyage-code-3, 1024 dims (matryoshka default) — see docs/architecture/09-vector-search-and-llm.md §1 for
 // the full provider decision and rationale (pricing, rate limits, why one
 // model covers every embeddings.source_type instead of splitting per type).
 const MODEL = "voyage-code-3";
@@ -30,7 +30,7 @@ export type VoyageInputType = "query" | "document";
 
 /**
  * Embeds up to 1,000 texts in one call (Voyage's own per-call batch limit —
- * see llm-integration.md §1). Callers embedding more than that must chunk
+ * see docs/architecture/09-vector-search-and-llm.md §1). Callers embedding more than that must chunk
  * their own batches; this function does not do it for them.
  *
  * `inputType: "query"` for the incoming question in the bot/retrieval path
@@ -40,7 +40,7 @@ export type VoyageInputType = "query" | "document";
  * silently (no error, just worse similarity search results).
  *
  * Returns plain number[][] — not a Voyage SDK type — so callers never
- * depend on this provider's own shapes. See llm-integration.md §6 (BYOM):
+ * depend on this provider's own shapes. See docs/architecture/09-vector-search-and-llm.md §6 (BYOM):
  * this is the one piece of provider-swap headroom this pass actually
  * builds, not additional scope beyond what's already here.
  */

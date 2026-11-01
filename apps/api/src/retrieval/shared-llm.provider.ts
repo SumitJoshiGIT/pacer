@@ -1,4 +1,4 @@
-import type { embedTexts, retrieveContext, synthesizeAnswer } from '@aetherintel/shared';
+import type { embedTexts, retrieveContext, synthesizeAnswer } from '@pacer/shared';
 
 export const SHARED_LLM = Symbol('SHARED_LLM');
 
@@ -9,7 +9,7 @@ export interface SharedLlmGateway {
 }
 
 /**
- * apps/api compiles to CommonJS but @aetherintel/shared is pure ESM — a
+ * apps/api compiles to CommonJS but @pacer/shared is pure ESM — a
  * static `import` throws ERR_REQUIRE_ESM at load time (confirmed directly:
  * a trivial Jest spec importing a file with a static import of this package
  * failed with "SyntaxError: Unexpected token 'export'"). A dynamic
@@ -23,6 +23,6 @@ export interface SharedLlmGateway {
  * and never triggers this factory at all.
  */
 export async function createSharedLlmGateway(): Promise<SharedLlmGateway> {
-  const shared = await import('@aetherintel/shared');
+  const shared = await import('@pacer/shared');
   return { embedTexts: shared.embedTexts, synthesizeAnswer: shared.synthesizeAnswer, retrieveContext: shared.retrieveContext };
 }

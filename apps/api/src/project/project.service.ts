@@ -110,9 +110,14 @@ export class ProjectService {
     }
   }
 
-  findAll(query: FindProjectsQueryDto): Promise<PaginatedResult<Project>> {
-    const values: unknown[] = [];
-    const conditions: string[] = [];
+  /** Only projects the caller can open: via org, direct membership or a team. */
+  findAll(query: FindProjectsQueryDto, userId: string): Promise<PaginatedResult<Project>> {
+    const values: unknown[] = [userId];
+    const conditions: string[] = [
+      `(org_id IN (SELECT org_id FROM org_members WHERE user_id = $1)
+        OR id IN (SELECT project_id FROM project_members WHERE user_id = $1)
+        OR id IN (SELECT pt.project_id FROM project_teams pt JOIN team_members tm ON tm.team_id = pt.team_id WHERE tm.user_id = $1))`,
+    ];
     if (query.orgId) {
       values.push(query.orgId);
       conditions.push(`org_id = $${values.length}`);
@@ -121,7 +126,7 @@ export class ProjectService {
       values.push(`%${query.search}%`);
       conditions.push(`name ILIKE $${values.length}`);
     }
-    const whereSql = conditions.length > 0 ? ` WHERE ${conditions.join(' AND ')}` : '';
+    const whereSql = ` WHERE ${conditions.join(' AND ')}`;
 
     return paginate<ProjectRow, Project>(this.pool, {
       selectSql: `SELECT * FROM projects${whereSql}`,
@@ -299,7 +304,7 @@ export class ProjectService {
   // project_teams grant down to the individual people who inherit it via
   // team_members, so the Members panel can show a person's real effective
   // access instead of only their direct project_members/invitation status.
-  // See docs/architecture/access-and-inheritance.md.
+  // See docs/architecture/06-access-and-inheritance.md.
   async listTeamGrantedMembers(projectId: string): Promise<ProjectTeamMember[]> {
     const result = await this.pool.query<{ user_id: string; team_id: string; team_name: string; role: string }>(
       `SELECT tm.user_id, pt.team_id, t.name AS team_name, pt.role

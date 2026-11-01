@@ -28,7 +28,7 @@ export interface UpdateProjectTeamInput {
 // individual people who inherit it via team_members. What ProjectTeam
 // above deliberately doesn't do on its own (it's grant-level: team_id +
 // role, not people) — see apps/api's ProjectService.listTeamGrantedMembers
-// and docs/architecture/access-and-inheritance.md.
+// and docs/architecture/06-access-and-inheritance.md.
 export interface ProjectTeamMember {
   userId: string;
   teamId: string;

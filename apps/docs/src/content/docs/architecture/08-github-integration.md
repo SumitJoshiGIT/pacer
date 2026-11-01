@@ -118,7 +118,39 @@ Normalize before enqueue:
 | `pull_request_review_comment` | Embed inline comment; link path/line/SHA when possible |
 | installation / repo selection | Update allowlist and processing eligibility |
 
+## Slack bindings
+
+A channel binding belongs to a Slack installation, keyed on `(slack_installation_id, channel_id)`, and the worker matches on the event's workspace as well as its channel. One org binding an id can't affect another org.
+
 ## Repository onboarding
+
+The sections below describe the original design. What's built is [repository sync](/architecture/worker-architecture/#repository-sync), which treats webhooks as hints and covers onboarding, missed events and force-pushes with one state comparison.
+
+### Who may link what {#linking-security}
+
+Connecting a repository starts a full index with that installation's token, so both steps are verified rather than trusting the browser.
+
+**Linking an installation to an org** (`GET /github/setup`). `installation_id` is a query parameter anyone holding a state token can edit, so `linkInstallation` treats it as a claim:
+
+| Installation | Outcome |
+| --- | --- |
+| Already linked to this org | `complete`, so reconfiguring works |
+| Linked to another org | `denied`; it's never moved |
+| Unlinked, and GitHub reports it was created after this install flow began | Linked, in a write that only succeeds while `org_id` is still `NULL` |
+| Unlinked, but older than this flow | `unverified`; uninstall the app and connect again |
+| Unknown to GitHub | `denied` |
+
+The state token is single-use and lasts 15 minutes. The remaining gap is a race: someone holding a live token who supplies the id of an installation another org created during that same window, before that org's own callback lands. The other org would then see `denied`, so it's visible rather than silent. Closing it fully needs GitHub's "request user authorization during installation" setting and a check of the user's own installations, which adds an OAuth flow and a setting on the GitHub App.
+
+**Connecting a repository** (`POST /projects/:id/repository`). The repo must appear in `available_repos` of an installation linked to the project's org.
+
+**Permissions on `/projects/:id/...`:**
+
+| Route | Requires |
+| --- | --- |
+| `GET repository`, `GET github/events` | `project:read` |
+| `GET github/install-url`, `GET github/candidates` | `project:manage` |
+| `POST repository`, `POST repository/sync`, `DELETE repository` | `project:manage` |
 
 Single UX path: **Configure Repositories**.
 
@@ -204,21 +236,23 @@ Alert on sustained retries, growing lag, or vector sync drift.
 
 Roles: **Admin** (configure + retry), **Lead** (inspect + limited reprocess), **Developer** (read-only).
 
-## Billing gates (startup profile)
+## Billing gates
 
-Razorpay controls entitlements without coupling to GitHub processors.
+`checkQuota` (`packages/shared/src/billing/meter-usage.ts`) decides whether a call may spend platform LLM tokens, for chat, Slack and docs generation alike:
 
-Gate before: enabling `live_webhook`, starting index jobs, admin reindex.
+| Situation | Result |
+| --- | --- |
+| Call on the org's own key (BYOM) | Allowed, with no platform spend |
+| Prepaid credit left | Allowed |
+| No plan chosen | Refused |
+| `past_due`, `cancelled` or `inactive` | Refused |
+| `trialing` or `active` with allowance left | Allowed |
 
-Handle at minimum: `order.paid`, `payment.captured`, `payment.failed`, `subscription.charged`, `subscription.cancelled`.
+Only Razorpay confirming payment makes a subscription active. An ended trial becomes `past_due`, and a plan change stays `inactive` until `subscription.activated` arrives. `subscription.charged` starts a new allowance period. Each org gets one trial. Webhook events are claimed by `x-razorpay-event-id`, so a redelivery applies once, and a late activation can't revive a cancelled subscription.
 
-Implemented endpoints (`apps/api/src/payment/`, `POST /payments/razorpay/*` in [`openapi.yaml`](https://github.com/SumitJoshiGIT/pacer/blob/main/apps/api/openapi.yaml)):
+`BILLING_ENFORCEMENT=off` lifts all of this for local development, and the API refuses to boot with it in production.
 
-- `POST /payments/razorpay/orders` — create an order for checkout
-- `POST /payments/razorpay/verify` — verify the payment signature server-side
-- `POST /payments/razorpay/callback` — public webhook; source of truth for subscription/entitlement state
-
-See [System Design §11](/architecture/system-design/#step-11--payments--billing-gates) for how gated endpoints read entitlement state.
+Prices live in `infra/postgres/init.sql`, and a test holds the landing-page table to them.
 
 ## Startup infra profile
 

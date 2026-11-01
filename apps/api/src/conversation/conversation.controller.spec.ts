@@ -108,7 +108,7 @@ describe('ConversationController', () => {
       );
       expect(writes.some((w) => w.startsWith('event: token'))).toBe(true);
       expect(writes.some((w) => w.startsWith('event: done'))).toBe(true);
-      expect(recordAssistantReply).toHaveBeenCalledWith('c1', 'answer', [{ id: 'e1', sourceType: 'comment' }], true);
+      expect(recordAssistantReply).toHaveBeenCalledWith('c1', 'answer', [], true);
       expect(recordUsage).toHaveBeenCalledWith(expect.anything(), {
         projectId: 'proj-1',
         provider: 'gemini',

@@ -1,6 +1,6 @@
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { Pool } from 'pg';
-import type { RetrievalCitation } from '@aetherintel/shared';
+import type { RetrievalCitation } from '@pacer/shared';
 import { PG_POOL } from '../database/database.module';
 import { RetrievalService } from '../retrieval/retrieval.service';
 import { ConversationSummary, ConversationDetail, ConversationMessage, MessageRole } from './interfaces/conversation.interface';

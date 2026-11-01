@@ -1,4 +1,4 @@
-import type { checkQuota, recordUsage, loadBillingState } from '@aetherintel/shared';
+import type { checkQuota, recordUsage, loadBillingState } from '@pacer/shared';
 
 export const SHARED_BILLING = Symbol('SHARED_BILLING');
 
@@ -17,6 +17,6 @@ export interface SharedBillingGateway {
  * same implementation instead of duplicating the metering SQL.
  */
 export async function createSharedBillingGateway(): Promise<SharedBillingGateway> {
-  const shared = await import('@aetherintel/shared');
+  const shared = await import('@pacer/shared');
   return { checkQuota: shared.checkQuota, recordUsage: shared.recordUsage, loadBillingState: shared.loadBillingState };
 }

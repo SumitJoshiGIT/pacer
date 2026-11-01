@@ -1,8 +1,11 @@
 import { BadRequestException, Controller, Get, Param, Query, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RequirePermission } from '../common/authorization/permissions.decorator';
+import { PermissionsGuard } from '../common/authorization/permissions.guard';
 import { GraphService } from './graph.service';
 
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard)
+@RequirePermission('project:read', 'project')
 @Controller('projects/:projectId/graph')
 export class GraphController {
   constructor(private readonly graphService: GraphService) {}

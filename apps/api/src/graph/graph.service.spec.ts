@@ -1,6 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { NotFoundException } from '@nestjs/common';
-import { GraphService, foldFileTree } from './graph.service';
+import { GraphService } from './graph.service';
 import { PG_POOL } from '../database/database.module';
 import { SHARED_OWNERSHIP } from './shared-ownership.provider';
 
@@ -8,12 +8,16 @@ import { SHARED_OWNERSHIP } from './shared-ownership.provider';
 // live in packages/shared and are fully covered by
 // packages/shared/src/ownership/__tests__/fold-ownership.test.ts. GraphService
 // gets them via the SHARED_OWNERSHIP DI token rather than importing
-// @aetherintel/shared directly — same CJS/ESM DI-seam reasoning as
+// @pacer/shared directly — same CJS/ESM DI-seam reasoning as
 // retrieval.service.spec.ts's SHARED_LLM mock. This file tests
 // GraphService's own delegation contract (fetch history, call the fold,
 // wrap the result), not the folding algorithm itself.
 const foldOwnership = jest.fn();
 const foldImpact = jest.fn();
+// A plain function, not jest.fn(): resetAllMocks would blank it between tests.
+// The real fold is ESM-only and covered in packages/shared.
+const foldFileTree = (rows: { path: string; node_type: string; node_hash: string; metrics: unknown }[]) =>
+  rows.map((row) => ({ path: row.path, nodeType: row.node_type, nodeHash: row.node_hash, metrics: row.metrics }));
 
 describe('GraphService', () => {
   let service: GraphService;
@@ -25,7 +29,7 @@ describe('GraphService', () => {
       providers: [
         GraphService,
         { provide: PG_POOL, useValue: { query } },
-        { provide: SHARED_OWNERSHIP, useValue: { foldOwnership, foldImpact } },
+        { provide: SHARED_OWNERSHIP, useValue: { foldFileTree, foldOwnership, foldImpact } },
       ],
     }).compile();
     service = module.get<GraphService>(GraphService);
@@ -124,49 +128,6 @@ describe('GraphService', () => {
 
       expect(result?.commitSha).toBe('sha-empty');
       expect(result?.files).toEqual([{ path: 'src/a.ts', nodeType: 'file', nodeHash: 'blob-a', metrics: { status: 'added' }, discussionCount: 0 }]);
-    });
-  });
-
-  describe('foldFileTree', () => {
-    it('accumulates files added across multiple commits', () => {
-      const files = foldFileTree([
-        { path: 'a.ts', node_type: 'file', node_hash: 'blob-a', metrics: { status: 'added' } },
-        { path: 'b.ts', node_type: 'file', node_hash: 'blob-b', metrics: { status: 'added' } },
-      ]);
-      expect(files.map((f) => f.path)).toEqual(['a.ts', 'b.ts']);
-    });
-
-    it('removes a file when a later commit deletes it', () => {
-      const files = foldFileTree([
-        { path: 'a.ts', node_type: 'file', node_hash: 'blob-a', metrics: { status: 'added' } },
-        { path: 'a.ts', node_type: 'file', node_hash: 'blob-a', metrics: { status: 'removed' } },
-      ]);
-      expect(files).toEqual([]);
-    });
-
-    it('replaces the old path with the new one on rename', () => {
-      const files = foldFileTree([
-        { path: 'old.ts', node_type: 'file', node_hash: 'blob-1', metrics: { status: 'added' } },
-        { path: 'new.ts', node_type: 'file', node_hash: 'blob-1', metrics: { status: 'renamed', previousPath: 'old.ts' } },
-      ]);
-      expect(files).toEqual([{ path: 'new.ts', nodeType: 'file', nodeHash: 'blob-1', metrics: { status: 'renamed', previousPath: 'old.ts' } }]);
-    });
-
-    it('nets to present when a file is deleted then re-added in a later commit', () => {
-      const files = foldFileTree([
-        { path: 'a.ts', node_type: 'file', node_hash: 'blob-1', metrics: { status: 'added' } },
-        { path: 'a.ts', node_type: 'file', node_hash: 'blob-1', metrics: { status: 'removed' } },
-        { path: 'a.ts', node_type: 'file', node_hash: 'blob-2', metrics: { status: 'added' } },
-      ]);
-      expect(files).toEqual([{ path: 'a.ts', nodeType: 'file', nodeHash: 'blob-2', metrics: { status: 'added' } }]);
-    });
-
-    it('leaves the old path in place when a rename has no previousPath recorded', () => {
-      const files = foldFileTree([
-        { path: 'old.ts', node_type: 'file', node_hash: 'blob-1', metrics: { status: 'added' } },
-        { path: 'new.ts', node_type: 'file', node_hash: 'blob-1', metrics: { status: 'renamed' } },
-      ]);
-      expect(files.map((f) => f.path)).toEqual(['new.ts', 'old.ts']);
     });
   });
 
@@ -288,6 +249,7 @@ describe('GraphService', () => {
         author_email: 'ada@example.com',
       };
       query.mockResolvedValueOnce({ rows: [historyRow] });
+      query.mockResolvedValueOnce({ rows: [{ ...historyRow, metrics: {} }] }); // current paths
       foldOwnership.mockReturnValue([
         {
           path: 'src/a.ts',
@@ -298,7 +260,9 @@ describe('GraphService', () => {
 
       const result = await service.getOwnership('project-1');
 
-      expect(foldOwnership).toHaveBeenCalledWith([historyRow]);
+      expect(foldOwnership).toHaveBeenCalledWith([historyRow], new Set(['src/a.ts']));
+      expect(query.mock.calls[1][0]).toContain("ct.kind = 'commit'");
+      expect(query.mock.calls[2][0]).toContain("ct.kind = 'sync'");
       expect(result).toEqual({
         files: [
           {
@@ -337,6 +301,7 @@ describe('GraphService', () => {
         author_email: 'ada@example.com',
       };
       query.mockResolvedValueOnce({ rows: [historyRow] });
+      query.mockResolvedValueOnce({ rows: [] }); // nothing synced yet, so no path filter
       foldImpact.mockReturnValue([
         {
           authorName: 'Ada Lovelace',
@@ -349,7 +314,7 @@ describe('GraphService', () => {
 
       const result = await service.getImpact('project-1');
 
-      expect(foldImpact).toHaveBeenCalledWith([historyRow]);
+      expect(foldImpact).toHaveBeenCalledWith([historyRow], undefined);
       expect(result).toEqual({
         entries: [
           {

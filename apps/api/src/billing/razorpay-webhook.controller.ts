@@ -4,12 +4,7 @@ import { PaymentService } from '../payment/payment.service';
 import { BillingService } from './billing.service';
 import { RazorpayWebhookEventDto } from '../payment/dto/razorpay-webhook-event.dto';
 
-// Registered at the same path the original (now-stub-only) PaymentController
-// route used — see payment.controller.ts's own comment for why this lives
-// in billing/ instead: the business logic here (subscription/credit state
-// transitions) belongs to BillingService, and having it in PaymentController
-// would create a circular module dependency. No JwtAuthGuard — this is
-// called server-to-server by Razorpay, signature-verified instead.
+// No JwtAuthGuard: Razorpay calls this server-to-server, signature-verified instead.
 @Controller('payments/razorpay')
 export class RazorpayWebhookController {
   constructor(
@@ -19,7 +14,11 @@ export class RazorpayWebhookController {
 
   @Post('callback')
   @HttpCode(200)
-  async callback(@Req() req: Request, @Headers('x-razorpay-signature') signature: string | undefined) {
+  async callback(
+    @Req() req: Request,
+    @Headers('x-razorpay-signature') signature: string | undefined,
+    @Headers('x-razorpay-event-id') eventId: string | undefined,
+  ) {
     if (!req.rawBody) {
       throw new BadRequestException('Missing request body');
     }
@@ -27,7 +26,7 @@ export class RazorpayWebhookController {
       throw new UnauthorizedException('Invalid webhook signature');
     }
 
-    await this.billingService.handleWebhookEvent(req.body as RazorpayWebhookEventDto);
+    await this.billingService.handleWebhookEvent(req.body as RazorpayWebhookEventDto, eventId);
     return { received: true };
   }
 }

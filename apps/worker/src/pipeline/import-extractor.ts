@@ -13,7 +13,7 @@ const DYNAMIC_IMPORT = /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
 /**
  * Extracts every relative import specifier (starting with `./` or `../`)
  * from a source file's text. Non-relative specifiers (package imports —
- * `react`, `@aetherintel/shared`, etc.) are dropped: resolving those
+ * `react`, `@pacer/shared`, etc.) are dropped: resolving those
  * correctly requires a real module resolver (node_modules, tsconfig path
  * aliases, package.json "exports") that's out of scope here — only
  * same-repo file links are extracted.
@@ -49,6 +49,12 @@ export function resolveImportCandidates(fromPath: string, specifier: string): st
   }
   const base = segments.join("/");
   return RESOLUTION_SUFFIXES.map((suffix) => `${base}${suffix}`);
+}
+
+/** Every path this file's relative imports could mean, resolved or not. */
+export function importCandidatesOf(fromPath: string, sourceText: string): string[] {
+  const candidates = extractImportSpecifiers(sourceText).flatMap((specifier) => resolveImportCandidates(fromPath, specifier));
+  return [...new Set(candidates)];
 }
 
 const TEXT_EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"];

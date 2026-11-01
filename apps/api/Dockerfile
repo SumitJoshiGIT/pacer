@@ -6,11 +6,12 @@ COPY package.json pnpm-workspace.yaml pnpm-lock.yaml tsconfig.base.json ./
 COPY apps/api/package.json apps/api/package.json
 COPY packages/shared/package.json packages/shared/package.json
 
-RUN pnpm install --filter "@aetherintel/api..." --frozen-lockfile
+RUN pnpm install --filter "@pacer/api..." --frozen-lockfile
 
 COPY . .
-RUN pnpm --filter @aetherintel/shared build && pnpm --filter @aetherintel/api build
+RUN pnpm --filter @pacer/shared build && pnpm --filter @pacer/api build
 
 WORKDIR /app/apps/api
 EXPOSE 4000
+USER node
 CMD ["node", "dist/main.js"]

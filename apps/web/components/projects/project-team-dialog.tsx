@@ -88,7 +88,7 @@ interface TeamSource {
 
 // A person can simultaneously be an accepted/invited/expired *direct*
 // member AND inherit access via one or more team grants — these are never
-// collapsed into a single status (see docs/architecture/access-and-inheritance.md).
+// collapsed into a single status (see docs/architecture/06-access-and-inheritance.md).
 // `direct` is at most one of accepted/invited/expired (accept() converts an
 // invitation into project_members, so a person is never both at once);
 // `teams` is populated independently of `direct` — someone can have team
@@ -159,7 +159,7 @@ function MembersPanel({ project }: { project: Project }) {
   // (or with a *stale* individual invitation alongside real team access)
   // was invisible or misleadingly shown as merely "Invited". See
   // ProjectService.listTeamGrantedMembers and
-  // docs/architecture/access-and-inheritance.md.
+  // docs/architecture/06-access-and-inheritance.md.
   const teamMembersQuery = useQuery({
     queryKey: projectTeamMemberKeys.list(project.id),
     queryFn: () => listProjectTeamGrantedMembers(project.id),
@@ -327,7 +327,7 @@ function MembersPanel({ project }: { project: Project }) {
                 {/* Team-derived access — shown alongside, never in place of, the
                     direct status above, since a person can hold both at once
                     (e.g. a stale individual invite plus real access via a
-                    team grant). See docs/architecture/access-and-inheritance.md. */}
+                    team grant). See docs/architecture/06-access-and-inheritance.md. */}
                 {row.teams.map((source) => (
                   <Badge key={source.teamId} variant="outline">
                     {source.teamName} · {source.role}

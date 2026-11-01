@@ -1,6 +1,6 @@
 import { BadRequestException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { Pool } from 'pg';
-import type { ProviderConfig } from '@aetherintel/shared';
+import type { ProviderConfig } from '@pacer/shared';
 import { PG_POOL } from '../database/database.module';
 import { RoleService } from '../role/role.service';
 import { SHARED_CRYPTO, type SharedCryptoGateway } from '../common/shared-crypto.provider';
@@ -110,6 +110,7 @@ export class LlmConfigService {
     if (meta.requiresBaseUrl && !dto.baseUrl) {
       throw new BadRequestException(`${meta.label} requires a base URL`);
     }
+    if (dto.baseUrl) await this.assertUsableBaseUrl(dto.baseUrl);
 
     const apiKeyEncrypted = dto.apiKey ? this.crypto.encrypt(dto.apiKey) : null;
     const result = await this.pool.query<LlmInstanceRow>(
@@ -133,6 +134,14 @@ export class LlmConfigService {
     if (meta.requiresBaseUrl && !baseUrl) {
       throw new BadRequestException(`${meta.label} requires a base URL`);
     }
+    if (baseUrl !== existing.base_url) {
+      if (baseUrl) await this.assertUsableBaseUrl(baseUrl);
+      // The stored key is sent to this URL on every call. Whoever repoints it
+      // must already know the key, or they could read it off their own server.
+      if (existing.api_key_encrypted && dto.apiKey === undefined) {
+        throw new BadRequestException('Re-enter the API key to change the base URL');
+      }
+    }
 
     const result = await this.pool.query<LlmInstanceRow>(
       `UPDATE llm_provider_configs SET label = $2, model = $3, api_key_encrypted = $4, base_url = $5, updated_at = now()
@@ -141,6 +150,12 @@ export class LlmConfigService {
       [instanceId, label, model ?? null, apiKeyEncrypted, baseUrl ?? null]
     );
     return toSummary(result.rows[0]);
+  }
+
+  private async assertUsableBaseUrl(baseUrl: string): Promise<void> {
+    await this.catalog.assertSafeBaseUrl(baseUrl).catch((err: Error) => {
+      throw new BadRequestException(err.message);
+    });
   }
 
   /** Grants (llm_instance_grants) cascade via FK; any project defaulting to this instance reverts to NULL (FK ON DELETE SET NULL) — the platform default, same as never having configured BYOM. */

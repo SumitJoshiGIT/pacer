@@ -36,3 +36,9 @@ apps/docs
 **/.env
 **/.env.*
 
+# Dev-only: seed accounts with a shared password, scratch space and notes.
+infra/postgres/dev-seed
+tmp
+.dev
+research
+commits.txt

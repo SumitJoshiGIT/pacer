@@ -23,7 +23,7 @@ describe('OrgRolesController', () => {
     create: jest.fn(),
     update: jest.fn(),
     remove: jest.fn(),
-    getRolePermissionKeys: jest.fn(),
+    getRolePermissionKeysInOrg: jest.fn(),
     setRolePermissions: jest.fn(),
   };
   let controller: OrgRolesController;
@@ -56,27 +56,27 @@ describe('OrgRolesController', () => {
   it('update requires org:roles:manage and delegates', () => {
     expect(permissionOf(controller.update)).toEqual({ key: 'org:roles:manage', source: 'org' });
     const dto = { name: 'Renamed' };
-    controller.update('role-1', dto);
-    expect(roleService.update).toHaveBeenCalledWith('role-1', dto);
+    controller.update('org-1', 'role-1', dto);
+    expect(roleService.update).toHaveBeenCalledWith('org-1', 'role-1', dto);
   });
 
   it('remove requires org:roles:manage and delegates', () => {
     expect(permissionOf(controller.remove)).toEqual({ key: 'org:roles:manage', source: 'org' });
-    controller.remove('role-1');
-    expect(roleService.remove).toHaveBeenCalledWith('role-1');
+    controller.remove('org-1', 'role-1');
+    expect(roleService.remove).toHaveBeenCalledWith('org-1', 'role-1');
   });
 
   it('getPermissions requires org:roles:read and delegates', () => {
     expect(permissionOf(controller.getPermissions)).toEqual({ key: 'org:roles:read', source: 'org' });
-    controller.getPermissions('role-1');
-    expect(roleService.getRolePermissionKeys).toHaveBeenCalledWith('role-1');
+    controller.getPermissions('org-1', 'role-1');
+    expect(roleService.getRolePermissionKeysInOrg).toHaveBeenCalledWith('org-1', 'role-1');
   });
 
   it('setPermissions requires org:roles:manage and delegates', () => {
     expect(permissionOf(controller.setPermissions)).toEqual({ key: 'org:roles:manage', source: 'org' });
     const dto = { permissionKeys: ['org:members:read'] };
-    controller.setPermissions('role-1', dto);
-    expect(roleService.setRolePermissions).toHaveBeenCalledWith('role-1', dto.permissionKeys);
+    controller.setPermissions('org-1', 'role-1', dto);
+    expect(roleService.setRolePermissions).toHaveBeenCalledWith('org-1', 'role-1', dto.permissionKeys);
   });
 });
 

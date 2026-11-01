@@ -1,5 +1,6 @@
 "use client";
 
+import { QueryError } from "../query-error";
 import { useQuery } from "@tanstack/react-query";
 import { Users } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -43,6 +44,10 @@ export function ProjectOwnershipSection({ projectId }: { projectId: string }) {
         ))}
       </div>
     );
+  }
+
+  if (query.isError) {
+    return <QueryError what="ownership" onRetry={() => void query.refetch()} />;
   }
 
   if (!query.data || query.data.files.length === 0) {

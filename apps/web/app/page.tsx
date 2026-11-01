@@ -41,13 +41,12 @@ const productFlow = [
   }
 ];
 
-// Same values as apps/web/app/dashboard/page.tsx's KPI row — this preview
-// should look like the real dashboard, not a simplified stand-in for it.
+// Illustrative figures for the marketing preview, labelled as such on the page.
 const previewKpis = [
   {
     title: "Connected Repositories",
     value: "2",
-    hint: "Startup plan limit: 5 repositories",
+    hint: "Across your projects",
     comparison: "+1 this month",
     trend: [1, 1, 2, 2, 2]
   },
@@ -69,15 +68,15 @@ const previewKpis = [
   {
     title: "Billing Status",
     value: "Trialing",
-    hint: "14 days remaining in trial period",
+    hint: "7-day free trial",
     status: { status: "warning" as const, label: "Trial" }
   }
 ];
 
 const plans = [
-  { name: "Free", price: "$0", blurb: "1 repository, community support." },
-  { name: "Startup", price: "$—/mo", blurb: "5 repositories, priority indexing." },
-  { name: "Enterprise", price: "Contact us", blurb: "Unlimited repositories, SSO, dedicated support." }
+  { name: "Starter", price: "₹2,499/mo", blurb: "2M AI tokens a month, or bring your own model key." },
+  { name: "Growth", price: "₹6,499/mo", blurb: "6M AI tokens a month, or bring your own model key." },
+  { name: "Team", price: "₹12,499/mo", blurb: "15M AI tokens a month, or bring your own model key." }
 ];
 
 const demoPaths = [
@@ -272,7 +271,7 @@ export default function HomePage() {
       <section className="mx-auto max-w-6xl px-8 py-8">
         <h2 className="text-xl font-semibold tracking-tight">Preview</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          What your control plane looks like once repositories are connected.
+          Sample data, to show the kind of signals you get once repositories are connected.
         </p>
         <div className="mt-4 grid gap-4 md:grid-cols-2 lg:grid-cols-4">
           {previewKpis.map((kpi) => (

@@ -34,8 +34,8 @@ export class ProjectController {
   ) {}
 
   @Get()
-  findAll(@Query() query: FindProjectsQueryDto) {
-    return this.projectService.findAll(query);
+  findAll(@Query() query: FindProjectsQueryDto, @Req() req: AuthenticatedRequest) {
+    return this.projectService.findAll(query, requireUserId(req));
   }
 
   @RequirePermission('project:create', 'body')

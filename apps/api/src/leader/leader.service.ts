@@ -1,3 +1,4 @@
+import type { TokenUsage } from '@pacer/shared';
 import { BadRequestException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { Pool } from 'pg';
 import { PG_POOL } from '../database/database.module';
@@ -189,39 +190,45 @@ export class LeaderService {
     );
     const row = insertResult.rows[0];
 
-    // Empty context, not retrieveContext(dto.question, projectId) — this is
-    // leader<->follower coordination chat (a direct question about status/
-    // clarification), not codebase Q&A, so no pgvector grounding applies.
-    // A deliberate divergence from the normal chat path, called out here so
-    // it doesn't read as an oversight.
-    const outcome = await this.retrievalService.synthesize(
-      dto.question,
-      { text: '', citations: [] },
-      projectId,
-      actingUserId,
-      targetInstanceId
-    );
-
-    if (!outcome.synthesized) {
-      throw new BadRequestException('The target follower instance is not available right now (no provider configured or reachable)');
-    }
+    // No retrieved context: this is coordination between instances, not
+    // codebase Q&A. The system prompt says to answer only from context, so the
+    // context has to say this one is about the question itself, or the
+    // follower just declines.
+    const context = {
+      text: 'This is a direct coordination question from another AI instance on this project. No repository context applies; answer it directly.',
+      citations: [],
+    };
 
     let answer = '';
-    for await (const chunk of outcome.stream) {
-      answer += chunk;
+    let usage: Promise<TokenUsage>;
+    let provider: string;
+    try {
+      const outcome = await this.retrievalService.synthesize(dto.question, context, projectId, actingUserId, targetInstanceId);
+      if (!outcome.synthesized) {
+        throw new BadRequestException('The target follower instance is not available right now (no provider configured or reachable)');
+      }
+      for await (const chunk of outcome.stream) {
+        answer += chunk;
+      }
+      usage = outcome.usage;
+      provider = outcome.provider;
+    } catch (err) {
+      // Otherwise the row stays 'pending' forever, waiting on nobody.
+      await this.pool.query(`UPDATE leader_clarification_requests SET status = 'expired' WHERE id = $1`, [row.id]);
+      throw err;
     }
 
     // Same best-effort, never-block-the-request usage recording as
     // RetrievalController.recordUsageIfSynthesized — a metering gap on this
     // rare path shouldn't fail an otherwise-successful clarification.
     try {
-      const usage = await raceWithTimeout(outcome.usage, 5000);
-      if (usage) {
+      const resolved = await raceWithTimeout(usage, 5000);
+      if (resolved) {
         await this.billing.recordUsage(this.pool, {
           projectId,
-          provider: outcome.provider,
-          inputTokens: usage.inputTokens,
-          outputTokens: usage.outputTokens
+          provider,
+          inputTokens: resolved.inputTokens,
+          outputTokens: resolved.outputTokens
         });
       }
     } catch (err) {
@@ -299,9 +306,12 @@ export class LeaderService {
 
     const updateResult = await this.pool.query<ClarificationRow>(
       `UPDATE leader_clarification_requests SET status = 'answered', answer = $2, answered_at = now()
-       WHERE id = $1 RETURNING ${CLARIFICATION_COLUMNS}`,
+       WHERE id = $1 AND status = 'pending' RETURNING ${CLARIFICATION_COLUMNS}`,
       [requestId, answer]
     );
+    if (updateResult.rows.length === 0) {
+      throw new BadRequestException('This request has already been answered');
+    }
     return mapRow(updateResult.rows[0]);
   }
 }

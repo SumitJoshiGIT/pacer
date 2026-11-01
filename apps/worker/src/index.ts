@@ -1,7 +1,7 @@
 import { config } from "dotenv";
 
 // dotenv's default lookup (relative to process.cwd()) is enough here since
-// `pnpm --filter @aetherintel/worker dev` and the Dockerfile's `node
+// `pnpm --filter @pacer/worker dev` and the Dockerfile's `node
 // dist/index.js` both run with cwd = apps/worker, right where .env lives.
 config();
 
@@ -16,11 +16,15 @@ const { loadWorkerConfig } = await import("./config.js");
 const { createIngestionWorker } = await import("./worker.js");
 const { createDocsGenerationWorker } = await import("./docs-generation-worker.js");
 const { createSlackQueryWorker } = await import("./slack-query-worker.js");
+const { createRepositorySyncWorker } = await import("./repository-sync-worker.js");
+
+const { pool } = await import("./pipeline/pool.js");
 
 const workerConfig = loadWorkerConfig();
 const worker = createIngestionWorker(workerConfig);
 const docsGenerationWorker = createDocsGenerationWorker(workerConfig);
 const slackQueryWorker = createSlackQueryWorker(workerConfig);
+const repositorySync = createRepositorySyncWorker(workerConfig);
 
 worker.on("ready", () => {
   console.log("[worker] ingestion worker ready");
@@ -46,11 +50,20 @@ slackQueryWorker.on("completed", (job) => {
   console.log("[worker] slack-query job completed", { id: job.id });
 });
 
+const SHUTDOWN_DEADLINE_MS = 30_000;
 const closeSignals: NodeJS.Signals[] = ["SIGINT", "SIGTERM"];
 
 for (const signal of closeSignals) {
-  process.on(signal, async () => {
-    await Promise.all([worker.close(), docsGenerationWorker.close(), slackQueryWorker.close()]);
-    process.exit(0);
+  process.once(signal, () => {
+    // A stuck job mustn't block a deploy; BullMQ retries it after its lock lapses.
+    const deadline = setTimeout(() => {
+      console.error("[worker] shutdown deadline passed; exiting");
+      process.exit(1);
+    }, SHUTDOWN_DEADLINE_MS);
+    deadline.unref();
+
+    void Promise.all([worker.close(), docsGenerationWorker.close(), slackQueryWorker.close(), repositorySync.close()])
+      .then(() => pool.end())
+      .then(() => process.exit(0));
   });
 }

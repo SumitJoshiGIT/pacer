@@ -28,6 +28,11 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
     return result.rows[0]?.status === "done";
   }
 
+  /** Terminal for now: GithubService.claimDelivery still accepts a redelivery. */
+  async markFailed(deliveryId: string): Promise<void> {
+    await this.pool.query(`UPDATE ingestion_idempotency SET status = 'failed' WHERE delivery_id = $1 AND status <> 'done'`, [deliveryId]);
+  }
+
   async markProcessed(deliveryId: string): Promise<void> {
     await this.pool.query(
       `UPDATE ingestion_idempotency SET status = 'done', completed_at = now() WHERE delivery_id = $1`,

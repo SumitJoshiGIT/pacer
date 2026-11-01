@@ -1,38 +1,20 @@
-import { Check, Minus } from "lucide-react";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
 
-type CellValue = string | boolean;
-
-interface FeatureRow {
-  feature: string;
-  free: CellValue;
-  startup: CellValue;
-  enterprise: CellValue;
-}
-
-// Quantitative limits here match the dashboard's own mock entitlements
-// (2/5 repos, 28/500 index jobs, 128k/500k embeddings sit under the
-// "startup" column) so the two pages don't quote inconsistent numbers.
-const rows: FeatureRow[] = [
-  { feature: "Repositories", free: "1", startup: "5", enterprise: "Unlimited" },
-  { feature: "Index jobs / month", free: "50", startup: "500", enterprise: "Unlimited" },
-  { feature: "Embeddings", free: "50k", startup: "500k", enterprise: "Unlimited" },
-  { feature: "Priority indexing", free: false, startup: true, enterprise: true },
-  { feature: "SSO", free: false, startup: false, enterprise: true },
-  { feature: "Dedicated support", free: false, startup: false, enterprise: true },
-  { feature: "Community support", free: true, startup: true, enterprise: true }
+// Mirrors the plans seeded in infra/postgres/init.sql, the prices BillingService
+// actually charges. Update both together. Total is base + token price; BYOM
+// drops the token price.
+const plans = [
+  { name: "Starter", price: "₹2,499", byomPrice: "₹2,349", tokens: "2M" },
+  { name: "Growth", price: "₹6,499", byomPrice: "₹6,099", tokens: "6M" },
+  { name: "Team", price: "₹12,499", byomPrice: "₹11,499", tokens: "15M" },
 ];
 
-function Cell({ value }: { value: CellValue }) {
-  if (typeof value === "boolean") {
-    return value ? (
-      <Check className="size-4 text-success" aria-label="Included" />
-    ) : (
-      <Minus className="size-4 text-muted-foreground/40" aria-label="Not included" />
-    );
-  }
-  return <span className="text-foreground">{value}</span>;
-}
+const rows = [
+  { feature: "Monthly price", value: (plan: (typeof plans)[number]) => plan.price },
+  { feature: "With your own model key", value: (plan: (typeof plans)[number]) => plan.byomPrice },
+  { feature: "AI tokens included per month", value: (plan: (typeof plans)[number]) => plan.tokens },
+  { feature: "Free trial", value: () => "7 days" },
+];
 
 export function PlanComparisonTable() {
   return (
@@ -41,24 +23,18 @@ export function PlanComparisonTable() {
         <TableHeader>
           <TableRow className="bg-muted/40">
             <TableHead>Feature</TableHead>
-            <TableHead>Free</TableHead>
-            <TableHead>Startup</TableHead>
-            <TableHead>Enterprise</TableHead>
+            {plans.map((plan) => (
+              <TableHead key={plan.name}>{plan.name}</TableHead>
+            ))}
           </TableRow>
         </TableHeader>
         <TableBody>
           {rows.map((row) => (
             <TableRow key={row.feature}>
               <TableCell className="font-medium">{row.feature}</TableCell>
-              <TableCell>
-                <Cell value={row.free} />
-              </TableCell>
-              <TableCell>
-                <Cell value={row.startup} />
-              </TableCell>
-              <TableCell>
-                <Cell value={row.enterprise} />
-              </TableCell>
+              {plans.map((plan) => (
+                <TableCell key={plan.name}>{row.value(plan)}</TableCell>
+              ))}
             </TableRow>
           ))}
         </TableBody>

@@ -29,6 +29,11 @@ function mapUserRow(row: UserRow): User {
   };
 }
 
+const SHARES_ORG_WITH_ACTOR = `(id = $1 OR id IN (
+  SELECT theirs.user_id FROM org_members mine
+    JOIN org_members theirs ON theirs.org_id = mine.org_id
+   WHERE mine.user_id = $1))`;
+
 @Injectable()
 export class UserService {
   constructor(@Inject(PG_POOL) private readonly pool: Pool) {}
@@ -41,12 +46,20 @@ export class UserService {
     return this.update(userId, dto);
   }
 
-  findAll(query: FindUsersQueryDto): Promise<PaginatedResult<User>> {
-    const values: unknown[] = [];
-    let whereSql = '';
+  /**
+   * For people pickers. Search reaches people the caller shares an org with.
+   * Anyone else is found only by their exact email or handle, which is what
+   * inviting an outsider needs, without making the user base enumerable.
+   */
+  findAll(query: FindUsersQueryDto, actorId: string): Promise<PaginatedResult<User>> {
+    const values: unknown[] = [actorId];
+    let whereSql = ` WHERE ${SHARES_ORG_WITH_ACTOR}`;
     if (query.search) {
-      values.push(`%${query.search}%`);
-      whereSql = ` WHERE name ILIKE $${values.length} OR email ILIKE $${values.length} OR handle ILIKE $${values.length}`;
+      values.push(`%${query.search}%`, query.search);
+      const like = `$${values.length - 1}`;
+      const exact = `$${values.length}`;
+      whereSql = ` WHERE (${SHARES_ORG_WITH_ACTOR} AND (name ILIKE ${like} OR email ILIKE ${like} OR handle ILIKE ${like}))
+                      OR lower(email) = lower(${exact}) OR handle = ${exact}`;
     }
 
     return paginate<UserRow, User>(this.pool, {
@@ -59,6 +72,15 @@ export class UserService {
     });
   }
 
+  /** Same visibility as search: a stranger's id reads as not found. */
+  async findVisible(userId: string, actorId: string): Promise<User> {
+    const result = await this.pool.query<UserRow>(`SELECT * FROM users WHERE id = $2 AND ${SHARES_ORG_WITH_ACTOR}`, [actorId, userId]);
+    if (result.rows.length === 0) {
+      throw new NotFoundException('User not found');
+    }
+    return mapUserRow(result.rows[0]);
+  }
+
   async findOne(userId: string): Promise<User> {
     const result = await this.pool.query<UserRow>(`SELECT * FROM users WHERE id = $1`, [userId]);
     if (result.rows.length === 0) {
@@ -68,7 +90,7 @@ export class UserService {
   }
 
   async update(userId: string, dto: UpdateUserDto): Promise<User> {
-    const { setSql, values } = buildSetClause({ name: dto.name, email: dto.email, handle: dto.handle });
+    const { setSql, values } = buildSetClause({ name: dto.name, handle: dto.handle });
     if (!setSql) {
       return this.findOne(userId);
     }
@@ -80,27 +102,12 @@ export class UserService {
         [...values, userId],
       );
     } catch (err) {
-      const conflict =
-        dto.email && dto.handle
-          ? 'Email or handle is already in use'
-          : dto.email
-            ? `Email "${dto.email}" is already in use`
-            : dto.handle
-              ? `Handle "${dto.handle}" is already in use`
-              : undefined;
-      throwOnPgWriteError(err, { conflict });
+      throwOnPgWriteError(err, { conflict: dto.handle ? `Handle "${dto.handle}" is already in use` : undefined });
     }
 
     if (result.rows.length === 0) {
       throw new NotFoundException('User not found');
     }
     return mapUserRow(result.rows[0]);
-  }
-
-  async remove(userId: string): Promise<void> {
-    const result = await this.pool.query(`DELETE FROM users WHERE id = $1 RETURNING id`, [userId]);
-    if (result.rowCount === 0) {
-      throw new NotFoundException('User not found');
-    }
   }
 }

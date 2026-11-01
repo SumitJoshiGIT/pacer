@@ -1,5 +1,5 @@
 import { Queue } from 'bullmq';
-import type { SlackQueryJob } from '@aetherintel/shared';
+import type { SlackQueryJob } from '@pacer/shared';
 import { createRedisConnection } from './redis-connection';
 
 // Matches packages/shared/src/queues.ts's QUEUE_NAMES.slackQuery — a literal

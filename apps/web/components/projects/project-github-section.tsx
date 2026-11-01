@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { GitBranch, RefreshCw, Unlink } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Card, CardAction, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -15,6 +15,7 @@ import {
   getRepository,
   githubKeys,
   removeRepository,
+  requestRepositorySync,
   type RepositoryState,
 } from "@/lib/github-api";
 
@@ -40,13 +41,29 @@ function formatDateTime(value: string): string {
   });
 }
 
+const SETUP_ERRORS: Record<string, string> = {
+  denied: "That GitHub installation is linked to another organization.",
+  unverified: "Couldn't confirm this installation is yours. Uninstall the GitHub App, then connect again to create a new installation.",
+};
+
+function isSyncing(state: RepositoryState | undefined): boolean {
+  return state === "connected" || state === "indexing";
+}
+
 export function ProjectGithubSection({ projectId }: { projectId: string }) {
   const queryClient = useQueryClient();
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    const outcome = new URLSearchParams(window.location.search).get("github_setup");
+    if (outcome && outcome in SETUP_ERRORS) setError(SETUP_ERRORS[outcome]);
+  }, []);
+
   const repoQuery = useQuery({
     queryKey: githubKeys.repository(projectId),
     queryFn: () => getRepository(projectId),
+    // Sync runs in the worker, so watch it through to a settled state.
+    refetchInterval: (query) => (isSyncing(query.state.data?.state) ? 5000 : false),
   });
   const repo = repoQuery.data ?? null;
 
@@ -82,6 +99,15 @@ export function ProjectGithubSection({ projectId }: { projectId: string }) {
   const attachMutation = useMutation({
     mutationFn: (candidate: { githubRepoId: string; fullName: string; installationId: string }) =>
       addRepository(projectId, candidate),
+    onSuccess: () => {
+      invalidateRepoState();
+      setError(null);
+    },
+    onError: (err) => setError(toErrorMessage(err)),
+  });
+
+  const syncMutation = useMutation({
+    mutationFn: () => requestRepositorySync(projectId),
     onSuccess: () => {
       invalidateRepoState();
       setError(null);
@@ -126,16 +152,35 @@ export function ProjectGithubSection({ projectId }: { projectId: string }) {
                 <span className="text-sm font-medium">{repo.fullName}</span>
                 <StatusChip status={REPO_STATE_CHIP[repo.state].status} label={REPO_STATE_CHIP[repo.state].label} />
               </div>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => disconnectMutation.mutate()}
-                disabled={disconnectMutation.isPending}
-              >
-                <Unlink className="size-4" />
-                Disconnect
-              </Button>
+              <div className="flex items-center gap-1">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => syncMutation.mutate()}
+                  disabled={syncMutation.isPending || isSyncing(repo.state)}
+                >
+                  <RefreshCw className="size-4" />
+                  Resync
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => disconnectMutation.mutate()}
+                  disabled={disconnectMutation.isPending}
+                >
+                  <Unlink className="size-4" />
+                  Disconnect
+                </Button>
+              </div>
             </div>
+
+            {repo.syncError && <p className="text-sm text-destructive">Last sync failed: {repo.syncError}</p>}
+            {repo.lastSyncedAt && !repo.syncError && (
+              <p className="text-xs text-muted-foreground">
+                Synced {formatDateTime(repo.lastSyncedAt)}
+                {!repo.historyCompletedAt && " · ownership history still loading"}
+              </p>
+            )}
 
             <div className="space-y-2">
               <div className="flex items-center justify-between">

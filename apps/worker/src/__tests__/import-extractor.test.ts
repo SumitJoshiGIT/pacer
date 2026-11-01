@@ -23,7 +23,7 @@ describe("extractImportSpecifiers", () => {
   });
 
   it("drops non-relative (package) specifiers", () => {
-    expect(extractImportSpecifiers(`import React from 'react';\nimport { z } from '@aetherintel/shared';`)).toEqual([]);
+    expect(extractImportSpecifiers(`import React from 'react';\nimport { z } from '@pacer/shared';`)).toEqual([]);
   });
 
   it("dedupes repeated specifiers", () => {

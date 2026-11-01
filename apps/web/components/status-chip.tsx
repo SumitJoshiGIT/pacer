@@ -26,7 +26,7 @@ const TEXT_CLASS: Record<Status, string> = {
   neutral: "text-muted-foreground"
 };
 
-// The dot animates only while "processing" (design-strategy.md: the
+// The dot animates only while "processing" (docs/frontend/11-design-strategy.md: the
 // animation itself is the "this is actively happening" signal, not just the
 // color) — every other status is a terminal state, rendered static.
 export function StatusChip({ status, label }: StatusChipProps) {

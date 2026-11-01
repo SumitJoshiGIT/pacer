@@ -1,5 +1,6 @@
 "use client";
 
+import { useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { LogOut } from "lucide-react";
@@ -18,11 +19,15 @@ import {
 
 export function UserMenu() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const { data: session, isPending } = authClient.useSession();
 
   async function handleSignOut() {
     await authClient.signOut();
     clearCachedToken();
+    // The client outlives the session, so the next person in this tab would
+    // otherwise see this one's cached data.
+    queryClient.clear();
     router.push("/");
     router.refresh();
   }

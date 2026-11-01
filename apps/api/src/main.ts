@@ -2,7 +2,7 @@
 // process.env.POSTGRES_URL etc. at module-load time, so apps/api/.env has to
 // be loaded before that module (or anything importing it) is evaluated.
 // dotenv's default lookup (relative to process.cwd()) is enough here since
-// both `pnpm --filter @aetherintel/api dev` and the Dockerfile's `node
+// both `pnpm --filter @pacer/api dev` and the Dockerfile's `node
 // dist/main.js` run with cwd = apps/api, right where .env lives.
 import { config } from 'dotenv';
 config();
@@ -13,8 +13,13 @@ import { TransformInterceptor } from './utils/transform.interceptor';
 import { RequestMethod, ValidationPipe } from '@nestjs/common';
 import { toNodeHandler } from 'better-auth/node';
 import express from 'express';
+import { rateLimit } from 'express-rate-limit';
+import helmet from 'helmet';
 import type { Request } from 'express';
 import { auth } from './auth/better-auth.instance';
+import { unconfiguredSocialProviders } from './auth/social-providers';
+import { PgInvalidInputFilter } from './common/pg-invalid-input.filter';
+import { validateEnv } from './utils/validate-env';
 
 // Augmented onto every request by express.json()'s verify callback below —
 // the GitHub webhook handler needs the exact raw bytes GitHub signed, not a
@@ -26,7 +31,13 @@ declare module 'express' {
   }
 }
 
+const WINDOW_MS = 60 * 1000;
+
 async function bootstrap() {
+  validateEnv();
+  for (const provider of unconfiguredSocialProviders()) {
+    console.warn(`[auth] ${provider} sign-in is disabled: its client ID and secret are not both set`);
+  }
   // bodyParser: false — Better Auth reads the raw request body itself (it
   // builds a Fetch API Request internally), so its handler must run before
   // any body-parser middleware consumes the request stream. express.json()
@@ -44,10 +55,25 @@ async function bootstrap() {
   // `trustedOrigins` only governs cookies it sets itself — without this,
   // the browser blocks every credentialed cross-origin request from
   // apps/web before it reaches Nest at all.
+  app.use(helmet());
+  // Only when told how many proxies sit in front; trusting them blindly would
+  // let a client set its own X-Forwarded-For and dodge the limits below.
+  if (process.env.TRUST_PROXY_HOPS) {
+    app.getHttpAdapter().getInstance().set('trust proxy', Number(process.env.TRUST_PROXY_HOPS));
+  }
+
   app.enableCors({
     origin: process.env.WEB_ORIGIN ?? `http://localhost:${process.env.WEB_PORT ?? 3000}`,
     credentials: true,
   });
+
+  // Per-process counters, so the real ceiling is this times the API replicas.
+  // Webhooks are unlimited: they're signed, and a throttled delivery is lost work.
+  const limiter = (limit: number) => rateLimit({ windowMs: WINDOW_MS, limit, standardHeaders: 'draft-7', legacyHeaders: false });
+  app.use('/api/v1/auth', limiter(30));
+  app.use('/api/v1/projects/:projectId/conversations', limiter(30));
+  app.use('/api/v1/projects/:projectId/query', limiter(30));
+  app.use('/api/v1', limiter(300));
 
   app.use('/api/v1/auth', toNodeHandler(auth));
   app.use(
@@ -75,6 +101,7 @@ async function bootstrap() {
       { path: 'slack/events', method: RequestMethod.POST },
     ],
   });
+  app.useGlobalFilters(new PgInvalidInputFilter());
   app.useGlobalInterceptors(new TransformInterceptor(app.get(Reflector)));
   app.useGlobalPipes(
     new ValidationPipe({
@@ -88,4 +115,7 @@ async function bootstrap() {
   // this project's .env) is only honored first for platforms that inject it.
   await app.listen(process.env.PORT ?? process.env.API_PORT ?? 4000);
 }
-bootstrap();
+bootstrap().catch((err) => {
+  console.error(err instanceof Error ? err.message : err);
+  process.exit(1);
+});

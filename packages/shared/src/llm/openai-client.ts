@@ -8,8 +8,7 @@ import {
   type SynthesizeAnswerResult,
   type GenerateDocsSynthesisInput,
   type GenerateDocsSynthesisResult,
-  type TokenUsage
-} from "./shared.js";
+  type TokenUsage, buildAnswerPrompt, buildDocsPrompt } from "./shared.js";
 import type { ProviderConfig } from "./provider.js";
 
 let client: OpenAI | undefined;
@@ -96,7 +95,7 @@ export async function synthesizeAnswer(input: SynthesizeAnswerInput, config?: Pr
       stream_options: { include_usage: true },
       messages: [
         { role: "system", content: input.citationInstructions ?? DEFAULT_CITATION_INSTRUCTIONS },
-        { role: "user", content: `${input.context}\n\nQuestion: ${input.question}` }
+        { role: "user", content: buildAnswerPrompt(input) }
       ]
     });
     return textDeltasFrom(stream, resolveUsage);
@@ -115,7 +114,7 @@ export async function generateDocsSynthesis(input: GenerateDocsSynthesisInput, c
       model: getDocsGenerationModel(config),
       max_completion_tokens: 4096,
       reasoning_effort: "high",
-      messages: [{ role: "user", content: `${input.prompt}\n\nContext:\n${input.context}` }]
+      messages: [{ role: "user", content: buildDocsPrompt(input) }]
     });
 
     const text = response.choices[0]?.message?.content;

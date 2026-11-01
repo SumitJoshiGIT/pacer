@@ -10,11 +10,12 @@ import {
   type RetrievalCitation,
   type SlackQueryJob,
   type TokenUsage
-} from "@aetherintel/shared";
+} from "@pacer/shared";
 import { pool } from "../pipeline/pool.js";
 import { raceWithTimeout } from "../lib/race-with-timeout.js";
 
 const SLACK_API_BASE = "https://slack.com/api";
+const SLACK_TIMEOUT_MS = 15_000;
 
 // Mirrors apps/api/src/retrieval/retrieval.service.ts's own
 // DEFAULT_RETRIEVAL_PROVIDER constant — packages/shared/src/llm/provider.ts
@@ -34,10 +35,17 @@ interface Installation {
   botToken: string;
 }
 
-async function resolveChannelBinding(channelId: string): Promise<ChannelBinding | null> {
+// Matched on the event's workspace too: a binding only counts for the
+// installation it was made through, so another org can't capture this channel.
+async function resolveChannelBinding(teamId: string, channelId: string): Promise<ChannelBinding | null> {
   const result = await pool.query<{ project_id: string; slack_installation_id: string }>(
-    `SELECT project_id, slack_installation_id FROM slack_channel_projects WHERE channel_id = $1`,
-    [channelId]
+    `SELECT scp.project_id, scp.slack_installation_id
+       FROM slack_channel_projects scp
+       JOIN slack_installations si ON si.id = scp.slack_installation_id
+      WHERE si.team_id = $1 AND scp.channel_id = $2
+      ORDER BY scp.created_at DESC
+      LIMIT 1`,
+    [teamId, channelId]
   );
   const row = result.rows[0];
   return row ? { projectId: row.project_id, slackInstallationId: row.slack_installation_id } : null;
@@ -61,12 +69,26 @@ async function postMessage(botToken: string, channel: string, threadTs: string, 
   const response = await fetch(`${SLACK_API_BASE}/chat.postMessage`, {
     method: "POST",
     headers: { Authorization: `Bearer ${botToken}`, "Content-Type": "application/json; charset=utf-8" },
-    body: JSON.stringify({ channel, thread_ts: threadTs, text })
+    body: JSON.stringify({ channel, thread_ts: threadTs, text }),
+    signal: AbortSignal.timeout(SLACK_TIMEOUT_MS)
   });
   const data = (await response.json()) as { ok: boolean; error?: string };
   if (!data.ok) {
     console.error("[worker][slack] chat.postMessage failed", { channel, error: data.error });
+    // Thrown so the job retries, then dead-letters: otherwise the person
+    // asking gets silence and the event still reads as handled.
+    throw new Error(`Slack chat.postMessage failed: ${data.error ?? "unknown"}`);
   }
+}
+
+/**
+ * Slack treats <...> as control syntax: <!channel> pings everyone and
+ * <https://evil|Click here> disguises a link. Answers and raw context both
+ * carry text that repository commenters wrote, so neither may reach Slack
+ * unescaped. These three entities are exactly what Slack asks to be escaped.
+ */
+export function escapeSlack(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
 function formatCitations(citations: RetrievalCitation[]): string {
@@ -94,9 +116,11 @@ async function resolveDelegationLine(orgId: string, repositoryId: string, citati
     return null;
   }
 
-  const pathResult = await pool.query<{ path: string | null }>(`SELECT path FROM tree_nodes WHERE node_hash = $1 LIMIT 1`, [
-    codeCitation.id
-  ]);
+  const pathResult = await pool.query<{ path: string | null }>(
+    `SELECT tn.path FROM tree_nodes tn JOIN commit_trees ct ON ct.id = tn.commit_tree_id
+      WHERE tn.node_hash = $1 AND ct.repository_id = $2 LIMIT 1`,
+    [codeCitation.id, repositoryId]
+  );
   const path = pathResult.rows[0]?.path;
   if (!path) {
     return null;
@@ -131,7 +155,7 @@ async function resolveDelegationLine(orgId: string, repositoryId: string, citati
  * token-streaming UI primitive worth building against).
  */
 export async function processSlackQueryEvent(job: SlackQueryJob): Promise<void> {
-  const binding = await resolveChannelBinding(job.channelId);
+  const binding = await resolveChannelBinding(job.teamId, job.channelId);
   if (!binding) {
     console.log("[worker][slack] channel not bound to a project — skipping", { channelId: job.channelId });
     return;
@@ -165,11 +189,16 @@ export async function processSlackQueryEvent(job: SlackQueryJob): Promise<void> 
     return;
   }
 
-  const context = await retrieveContext(pool, job.question, repositoryId);
+  // A retrieval outage (Voyage or the vector index) still gets a reply: NFR-3.2.
+  const context = await retrieveContext(pool, job.question, repositoryId).catch((err: unknown) => {
+    console.error("[worker][slack] retrieval failed; degrading", err);
+    return { text: "", citations: [] as RetrievalCitation[] };
+  });
   const config = await resolveDefaultProjectInstance(pool, binding.projectId);
   const synthesis = await synthesizeForSlack(job.question, context.text, config);
-  const delegationLine = await resolveDelegationLine(installation.orgId, repositoryId, context.citations);
-  const message = `${synthesis.text}${formatCitations(context.citations)}${delegationLine ?? ""}`;
+  const citations = synthesis.usage ? context.citations.filter((citation) => synthesis.text.includes(citation.id)) : context.citations;
+  const delegationLine = await resolveDelegationLine(installation.orgId, repositoryId, citations);
+  const message = `${escapeSlack(synthesis.text)}${formatCitations(citations)}${delegationLine ?? ""}`;
 
   await postMessage(installation.botToken, job.channelId, job.threadTs, message);
 

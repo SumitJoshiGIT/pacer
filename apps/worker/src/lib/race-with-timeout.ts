@@ -2,7 +2,7 @@
  * Resolves to the promise's value, or `undefined` once `timeoutMs` elapses
  * — never rejects, never hangs forever. Same utility as apps/api/src/utils/
  * race-with-timeout.ts (duplicated rather than shared through
- * @aetherintel/shared — it's pure synchronous logic with no I/O, not worth
+ * @pacer/shared — it's pure synchronous logic with no I/O, not worth
  * the CJS/ESM DI-seam ceremony every other cross-app shared piece needs).
  * Needed for a provider client's `usage` promise specifically: it never
  * resolves when a stream is abandoned mid-way (see packages/shared/src/

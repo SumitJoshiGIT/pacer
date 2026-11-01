@@ -2,9 +2,19 @@ packages:
   - "apps/*"
   - "packages/*"
 allowBuilds:
+  '@parcel/watcher': false
   '@google/genai': true
   esbuild: true
   msgpackr-extract: true
   protobufjs: true
   sharp: true
   unrs-resolver: true
+# Patched transitive versions that upstream packages don't pull in yet. Remove
+# an entry once `pnpm audit --prod` stays clean without it.
+overrides:
+  postcss: ^8.5.23
+  multer: ^2.5.0
+  fast-uri: ^3.1.9
+  '@modelcontextprotocol/sdk': ^1.32.0
+  hono: ^4.13.11
+  '@hono/node-server': ^2.1.3

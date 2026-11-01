@@ -9,6 +9,32 @@ on:
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
+    # Real services for the tests that mocks can't cover (Chapter 13).
+    services:
+      postgres:
+        image: ankane/pgvector:latest
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: pacer_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/pacer_test
+      TEST_REDIS_URL: redis://localhost:6379
     strategy:
       matrix:
         node-version: [24.x]
@@ -23,12 +49,20 @@ jobs:
           cache: 'pnpm'
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+      - name: Lint
+        run: pnpm run lint
       - name: Typecheck
         run: pnpm run typecheck
       - name: Build
         run: pnpm run build
-      - name: Run tests
-        run: pnpm run test -- --coverage
+      - name: Load base schema into the test template
+        run: psql "$TEST_POSTGRES_URL" -v ON_ERROR_STOP=1 -q -f infra/postgres/init.sql
+      - name: Run worker and shared tests
+        run: pnpm exec vitest run --coverage
+      - name: Run API tests
+        run: pnpm run test:api
+      - name: Run web tests
+        run: pnpm run test:web
       - name: Upload coverage (optional)
         uses: actions/upload-artifact@v4
         with:

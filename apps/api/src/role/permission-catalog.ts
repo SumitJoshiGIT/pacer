@@ -7,11 +7,8 @@ import type { Permission, RoleScope } from './interfaces/role.interface';
  * RoleService.ensurePermissionCatalogSeeded, not written here directly;
  * this array is the single source of truth for what exists.
  *
- * Scoped to exactly the resources that already had OrgRolesGuard checks
- * before this system existed (orgs, projects, teams, invitations) — tasks/
- * files/reports/github/retrieval never had a role concept at all, and
- * giving them one is a separate, larger scope expansion than "make
- * projects/orgs/teams RBAC-controlled."
+ * Reads of a project's content (graph, tasks, chat, repository) all use
+ * project:read. Separate keys exist only where writing differs from reading.
  */
 export const PERMISSION_CATALOG: Permission[] = [
   // org scope
@@ -36,6 +33,7 @@ export const PERMISSION_CATALOG: Permission[] = [
   { key: 'org:billing:manage', scope: 'org', description: 'Change plan or payment method' },
   { key: 'org:ai:read', scope: 'org', description: 'View the organization’s configured AI model provider' },
   { key: 'org:ai:manage', scope: 'org', description: 'Configure the organization’s AI model provider and credentials' },
+  { key: 'org:reports:manage', scope: 'org', description: 'Request reports for the organization' },
   { key: 'project:create', scope: 'org', description: 'Create a new project within the organization' },
 
   // project scope
@@ -47,6 +45,7 @@ export const PERMISSION_CATALOG: Permission[] = [
     scope: 'project',
     description: 'Invite, remove, or change the role of project members',
   },
+  { key: 'project:tasks:manage', scope: 'project', description: 'Create, edit, or delete project tasks' },
   { key: 'project:invitations:revoke', scope: 'project', description: 'Revoke a pending project invitation' },
   { key: 'project:teams:read', scope: 'project', description: 'View which teams have access to the project' },
   {
@@ -78,8 +77,7 @@ export function permissionScope(key: string): RoleScope | undefined {
  * permissions (renaming/deleting the org itself, billing changes, and
  * managing the role catalog) — day-to-day people/project/team management,
  * not account-level control. developer: read-only across every scope,
- * excluding billing entirely (least-privilege default, not just "no
- * writes").
+ * excluding billing entirely, plus managing tasks, which is day-to-day work.
  */
 export const SYSTEM_ROLE_PERMISSIONS: Record<'admin' | 'lead' | 'developer', string[]> = {
   admin: PERMISSION_CATALOG.map((p) => p.key),
@@ -92,6 +90,7 @@ export const SYSTEM_ROLE_PERMISSIONS: Record<'admin' | 'lead' | 'developer', str
     'org:teams:read',
     'org:roles:read',
     'project:read',
+    'project:tasks:manage',
     'project:members:read',
     'project:teams:read',
     'team:read',

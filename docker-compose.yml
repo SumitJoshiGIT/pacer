@@ -1,6 +1,7 @@
 services:
   postgres:
-    image: ankane/pgvector:latest
+    # Pinned: an unnoticed major bump can't open an existing data directory.
+    image: ankane/pgvector@sha256:956744bd14e9cbdf639c61c2a2a7c7c2c48a9c8cdd42f7de4ac034f4e96b90f8
     environment:
       POSTGRES_DB: aetherintel
       POSTGRES_USER: postgres
@@ -13,15 +14,37 @@ services:
       # file itself for ${...} substitution here, separately from each
       # service's own env_file below) if 5432 is already taken on your
       # machine (e.g. a native postgresql.service).
-      - "${POSTGRES_HOST_PORT:-5432}:5432"
+      #
+      # Loopback only here and on every port below: Docker-published ports
+      # bypass ufw, so a bare port would expose these default credentials to
+      # the whole network.
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
 
   redis:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
+
+  # Runs to completion before api and worker start. init.sql only covers an
+  # empty volume, so everything after it arrives through here.
+  migrate:
+    build:
+      context: .
+      dockerfile: apps/worker/Dockerfile
+    command: ["node", "dist/migrate.js"]
+    environment:
+      POSTGRES_URL: postgresql://postgres:postgres@postgres:5432/aetherintel
+    depends_on:
+      postgres:
+        condition: service_healthy
 
   api:
     build:
@@ -37,10 +60,12 @@ services:
       POSTGRES_URL: postgresql://postgres:postgres@postgres:5432/aetherintel
       REDIS_URL: redis://redis:6379
     depends_on:
-      - redis
-      - postgres
+      redis:
+        condition: service_started
+      migrate:
+        condition: service_completed_successfully
     ports:
-      - "4000:4000"
+      - "127.0.0.1:4000:4000"
 
   worker:
     build:
@@ -55,31 +80,27 @@ services:
       POSTGRES_URL: postgresql://postgres:postgres@postgres:5432/aetherintel
       REDIS_URL: redis://redis:6379
     depends_on:
-      - redis
-      - postgres
+      redis:
+        condition: service_started
+      migrate:
+        condition: service_completed_successfully
 
   web:
     build:
       context: .
       dockerfile: apps/web/Dockerfile
+      # Build-time, not runtime: see the note in apps/web/Dockerfile. Values
+      # come from the shell or the root .env, which compose reads itself.
+      args:
+        API_ORIGIN: http://api:4000
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:4000}
+        NEXT_PUBLIC_RAZORPAY_KEY_ID: ${NEXT_PUBLIC_RAZORPAY_KEY_ID:-}
     env_file:
       - apps/web/.env
-    environment:
-      # Overrides apps/web/.env's localhost-based default. next.config.ts's
-      # rewrite (server-side, runs inside this container) proxies
-      # /api/v1/auth/* to API_ORIGIN — "localhost:4000" inside this
-      # container is itself, not the api container, so it has to be the
-      # api service's hostname on the compose network instead. Same
-      # reasoning as api's POSTGRES_URL / worker's REDIS_URL overrides
-      # above. NEXT_PUBLIC_API_URL is left alone — that one is inlined into
-      # the browser bundle at build time, and the browser runs on the host,
-      # where apps/web/.env's localhost:4000 correctly reaches api's
-      # published port.
-      API_ORIGIN: http://api:4000
     depends_on:
       - api
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
 
 volumes:
   postgres_data:

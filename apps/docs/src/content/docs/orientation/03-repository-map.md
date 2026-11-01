@@ -100,7 +100,7 @@ Shared TypeScript used by API and worker (and optionally web).
 Build shared first when types change:
 
 ```bash
-pnpm --filter @aetherintel/shared build
+pnpm --filter @pacer/shared build
 ```
 
 ## Infra and docs

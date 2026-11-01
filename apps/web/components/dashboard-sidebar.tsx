@@ -36,7 +36,7 @@ import { getUnreadCount, notificationKeys } from "@/lib/notifications-api";
 
 // "Overview", "Projects", "Organizations", "Inbox", "Team & Roles", and
 // "Settings" have real pages behind them — "Reports" and "Billing" are
-// shown disabled rather than omitted, so the intended IA (design-strategy.md:
+// shown disabled rather than omitted, so the intended IA (docs/frontend/11-design-strategy.md:
 // Overview / Projects / Reports / Team & Roles / Billing / Settings) is
 // visible ahead of those two pages actually existing, without shipping
 // dead links.

@@ -2,7 +2,7 @@ import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Pool } from 'pg';
 import type { Queue } from 'bullmq';
-import type { SlackQueryJob } from '@aetherintel/shared';
+import type { SlackQueryJob } from '@pacer/shared';
 import { PG_POOL } from '../database/database.module';
 import { SLACK_QUERY_QUEUE } from '../queue/queue.module';
 import { SHARED_CRYPTO, type SharedCryptoGateway } from '../common/shared-crypto.provider';
@@ -236,7 +236,7 @@ export class SlackService {
     await this.pool.query(
       `INSERT INTO slack_channel_projects (channel_id, project_id, slack_installation_id)
        VALUES ($1, $2, $3)
-       ON CONFLICT (channel_id) DO UPDATE SET project_id = $2, slack_installation_id = $3`,
+       ON CONFLICT (slack_installation_id, channel_id) DO UPDATE SET project_id = $2`,
       [channelId, projectId, slackInstallationId]
     );
   }

@@ -85,7 +85,7 @@ function resolveProvider(envVar: string, fallback: LlmProviderName): LlmProvider
  *
  * Defaults (env-var path only): gemini for the frequent, latency-sensitive
  * Q&A path (cheapest option with a real recurring free tier — see
- * llm-integration.md §2's comparison table); claude for the infrequent
+ * docs/architecture/09-vector-search-and-llm.md §2's comparison table); claude for the infrequent
  * docs-generation path (kept as the strongest available model, per the
  * explicit call that cost matters less there).
  */

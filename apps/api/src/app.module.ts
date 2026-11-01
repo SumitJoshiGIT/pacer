@@ -23,7 +23,6 @@ import { TeamModule } from './team/team.module';
 import { InvitationModule } from './invitation/invitation.module';
 import { RoleModule } from './role/role.module';
 import { LeaderModule } from './leader/leader.module';
-import { NestModule } from '@nestjs/common';
 
 @Module({
   imports: [

@@ -68,18 +68,7 @@ describe('UserService', () => {
       expect(query.mock.calls[0][0]).toContain('SELECT * FROM users WHERE id');
     });
 
-    it('maps a duplicate email to ConflictException naming the email', async () => {
-      query.mockRejectedValueOnce(
-        Object.assign(new Error('dup'), { code: '23505' }),
-      );
-      await expect(
-        service.update('u1', { email: 'taken@example.com' }),
-      ).rejects.toMatchObject({
-        message: 'Email "taken@example.com" is already in use',
-      });
-    });
-
-    it('rethrows a conflict unchanged when the update did not touch email (no message to attach)', async () => {
+    it('rethrows a conflict unchanged when the update did not touch handle (no message to attach)', async () => {
       const original = Object.assign(new Error('dup'), { code: '23505' });
       query.mockRejectedValueOnce(original);
       await expect(service.update('u1', { name: 'New Name' })).rejects.toBe(
@@ -98,17 +87,6 @@ describe('UserService', () => {
       });
     });
 
-    it('combines email and handle into one message when both are being changed', async () => {
-      query.mockRejectedValueOnce(
-        Object.assign(new Error('dup'), { code: '23505' }),
-      );
-      await expect(
-        service.update('u1', { email: 'taken@example.com', handle: 'taken' }),
-      ).rejects.toMatchObject({
-        message: 'Email or handle is already in use',
-      });
-    });
-
     it('throws NotFoundException when the update matches no row', async () => {
       query.mockResolvedValueOnce({ rows: [] });
       await expect(service.update('missing', { name: 'X' })).rejects.toThrow(
@@ -117,26 +95,12 @@ describe('UserService', () => {
     });
   });
 
-  describe('remove', () => {
-    it('throws NotFoundException when nothing was deleted', async () => {
-      query.mockResolvedValueOnce({ rowCount: 0 });
-      await expect(service.remove('missing')).rejects.toThrow(
-        NotFoundException,
-      );
-    });
-
-    it('resolves when a row was deleted', async () => {
-      query.mockResolvedValueOnce({ rowCount: 1 });
-      await expect(service.remove('u1')).resolves.toBeUndefined();
-    });
-  });
-
   describe('findAll', () => {
     it('delegates to paginate over the users table', async () => {
       query
         .mockResolvedValueOnce({ rows: [userRow] })
         .mockResolvedValueOnce({ rows: [{ count: '1' }] });
-      const result = await service.findAll({});
+      const result = await service.findAll({}, 'u1');
       expect(result.items).toEqual([
         {
           id: 'u1',
@@ -155,15 +119,14 @@ describe('UserService', () => {
         .mockResolvedValueOnce({ rows: [userRow] })
         .mockResolvedValueOnce({ rows: [{ count: '1' }] });
 
-      await service.findAll({ search: 'ada' });
+      await service.findAll({ search: 'ada' }, 'u1');
 
       const [dataSql, dataValues] = query.mock.calls[0];
-      expect(dataSql).toContain('WHERE name ILIKE $1 OR email ILIKE $1 OR handle ILIKE $1');
-      expect(dataValues[0]).toBe('%ada%');
+      expect(dataSql).toContain('name ILIKE $2 OR email ILIKE $2 OR handle ILIKE $2');
+      expect(dataSql).toContain('lower(email) = lower($3)');
+      expect(dataValues.slice(0, 3)).toEqual(['u1', '%ada%', 'ada']);
 
-      const [countSql, countValues] = query.mock.calls[1];
-      expect(countSql).toContain('WHERE name ILIKE $1 OR email ILIKE $1 OR handle ILIKE $1');
-      expect(countValues).toEqual(['%ada%']);
+      expect(query.mock.calls[1][1]).toEqual(['u1', '%ada%', 'ada']);
     });
   });
 });

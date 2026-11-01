@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { NotFoundException } from '@nestjs/common';
 import { OrgService } from './org.service';
 import { PG_POOL } from '../database/database.module';
+import { RoleService } from '../role/role.service';
 
 describe('OrgService', () => {
   let service: OrgService;
@@ -19,7 +20,11 @@ describe('OrgService', () => {
     connect.mockReset();
     connect.mockImplementation(async () => ({ query: clientQuery, release }));
     const module: TestingModule = await Test.createTestingModule({
-      providers: [OrgService, { provide: PG_POOL, useValue: { query, connect } }],
+      providers: [
+        OrgService,
+        { provide: PG_POOL, useValue: { query, connect } },
+        { provide: RoleService, useValue: {} },
+      ],
     }).compile();
 
     service = module.get<OrgService>(OrgService);
@@ -87,31 +92,16 @@ describe('OrgService', () => {
   });
 
   describe('findAll', () => {
-    it('adds an ILIKE filter on name when search is provided, shared by both count and data queries', async () => {
-      query
-        .mockResolvedValueOnce({ rows: [] })
-        .mockResolvedValueOnce({ rows: [{ count: '0' }] });
+    it("always limits to the caller's orgs, and adds the search on top", async () => {
+      query.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [{ count: '0' }] });
 
-      await service.findAll({ search: 'acme' });
+      await service.findAll({ search: 'acme' }, 'user-1');
 
       const [dataSql, dataValues] = query.mock.calls[0];
-      expect(dataSql).toContain('WHERE name ILIKE $1');
-      expect(dataValues[0]).toBe('%acme%');
-
-      const [countSql, countValues] = query.mock.calls[1];
-      expect(countSql).toContain('WHERE name ILIKE $1');
-      expect(countValues).toEqual(['%acme%']);
-    });
-
-    it('omits the WHERE clause entirely when no search is provided', async () => {
-      query
-        .mockResolvedValueOnce({ rows: [] })
-        .mockResolvedValueOnce({ rows: [{ count: '0' }] });
-
-      await service.findAll({});
-
-      const [dataSql] = query.mock.calls[0];
-      expect(dataSql).not.toContain('WHERE');
+      expect(dataSql).toContain('org_members WHERE user_id = $1');
+      expect(dataSql).toContain('AND name ILIKE $2');
+      expect(dataValues.slice(0, 2)).toEqual(['user-1', '%acme%']);
+      expect(query.mock.calls[1][1]).toEqual(['user-1', '%acme%']);
     });
   });
 
@@ -226,57 +216,6 @@ describe('OrgService', () => {
       await expect(service.listMembers('1')).resolves.toEqual([
         { orgId: '1', userId: 'u1', role: 'admin', joinedAt: 't' },
       ]);
-    });
-
-    it('throws NotFoundException when updating a member that does not exist', async () => {
-      query.mockResolvedValueOnce({ rows: [] });
-      await expect(
-        service.updateMember('1', 'u1', { role: 'lead' }),
-      ).rejects.toThrow(NotFoundException);
-    });
-
-    it('throws NotFoundException when removing a member that does not exist', async () => {
-      query.mockResolvedValueOnce({ rowCount: 0 });
-      await expect(service.removeMember('1', 'u1')).rejects.toThrow(
-        NotFoundException,
-      );
-    });
-
-    it('assigns a custom role_id after validating it is an org-scope role in this org', async () => {
-      query
-        .mockResolvedValueOnce({ rows: [{ scope: 'org' }] }) // assertOrgScopeRole
-        .mockResolvedValueOnce({
-          rows: [{ org_id: '1', user_id: 'u1', role: 'lead', role_id: 'role-9', joined_at: 't' }],
-        });
-
-      const result = await service.updateMember('1', 'u1', { role: 'lead', roleId: 'role-9' });
-
-      expect(query.mock.calls[0][0]).toContain('FROM roles');
-      expect(query.mock.calls[1][0]).toContain('role_id');
-      expect(result.roleId).toBe('role-9');
-    });
-
-    it('rejects a roleId that belongs to another org or the wrong scope', async () => {
-      query.mockResolvedValueOnce({ rows: [{ scope: 'project' }] });
-      await expect(
-        service.updateMember('1', 'u1', { role: 'lead', roleId: 'role-9' }),
-      ).rejects.toThrow(NotFoundException);
-    });
-
-    it('explicitly clears a previously-assigned role_id when roleId is null, instead of leaving it stale', async () => {
-      // Switching a member back to a plain built-in role in the UI must
-      // actually drop any earlier custom-role assignment — a member whose
-      // dropdown now shows "Lead" but who still has a leftover role_id
-      // would keep that custom role's permissions invisibly.
-      query.mockResolvedValueOnce({
-        rows: [{ org_id: '1', user_id: 'u1', role: 'lead', role_id: null, joined_at: 't' }],
-      });
-
-      const result = await service.updateMember('1', 'u1', { role: 'lead', roleId: null });
-
-      expect(query.mock.calls[0][0]).toContain('role_id');
-      expect(query.mock.calls[0][1]).toContain(null);
-      expect(result.roleId).toBeUndefined();
     });
   });
 });

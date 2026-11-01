@@ -10,6 +10,10 @@ export interface Repository {
   installationId: string;
   state: RepositoryState;
   headSha?: string;
+  defaultBranch?: string;
+  lastSyncedAt?: string;
+  historyCompletedAt?: string;
+  syncError?: string;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -80,6 +84,11 @@ export async function addRepository(projectId: string, input: AddRepositoryInput
   await throwIfNotOk(res);
   const body = (await res.json()) as { data: Repository };
   return body.data;
+}
+
+export async function requestRepositorySync(projectId: string): Promise<void> {
+  const res = await apiFetch(`/api/v1/projects/${projectId}/repository/sync`, { method: "POST" });
+  await throwIfNotOk(res);
 }
 
 export async function removeRepository(projectId: string): Promise<void> {

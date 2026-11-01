@@ -30,12 +30,12 @@ describe('ReportService', () => {
   });
 
   describe('findAll', () => {
-    it('queries all reports (no WHERE, no params) when no orgId is given', async () => {
+    it('only ever reads one org', async () => {
       query.mockResolvedValueOnce({ rows: [reportRow] });
-      const result = await service.findAll();
+      const result = await service.findAll('org-1');
 
-      expect(query.mock.calls[0][0]).not.toContain('WHERE');
-      expect(query.mock.calls[0]).toHaveLength(1); // called with just the SQL string, no params arg
+      expect(query.mock.calls[0][0]).toContain('WHERE org_id = $1');
+      expect(query.mock.calls[0][1]).toEqual(['org-1']);
       expect(result).toEqual([
         {
           id: 'r1',

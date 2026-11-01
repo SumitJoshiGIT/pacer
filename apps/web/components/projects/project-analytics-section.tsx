@@ -1,5 +1,6 @@
 "use client";
 
+import { QueryError } from "../query-error";
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -52,6 +53,18 @@ export function ProjectAnalyticsSection({ projectId }: { projectId: string }) {
   }, [eventsQuery.data]);
 
   const maxEventCount = eventBreakdown[0]?.[1] ?? 0;
+
+  if (tasksQuery.isError || eventsQuery.isError) {
+    return (
+      <QueryError
+        what="analytics"
+        onRetry={() => {
+          void tasksQuery.refetch();
+          void eventsQuery.refetch();
+        }}
+      />
+    );
+  }
 
   return (
     <div className="space-y-6">

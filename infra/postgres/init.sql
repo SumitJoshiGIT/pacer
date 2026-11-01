@@ -253,7 +253,7 @@ CREATE TABLE IF NOT EXISTS project_teams (
 --   permission meaning at all, so NULL there simply means "no permissions
 --   from this row, only from org role"). Non-NULL means an admin explicitly
 --   assigned a role from the catalog. See PermissionsGuard and
---   docs/architecture/access-and-inheritance.md.
+--   docs/architecture/06-access-and-inheritance.md.
 -- =========================================================================
 CREATE TYPE role_scope AS ENUM ('org', 'project', 'team');
 
@@ -641,7 +641,7 @@ CREATE TABLE IF NOT EXISTS embeddings (
   source_type TEXT NOT NULL,          -- 'code' | 'pr' | 'issue' | 'comment' | 'review' | 'chat'
   metadata JSONB NOT NULL,            -- repo, commit_sha, path, symbol, author
   text TEXT NOT NULL,                 -- the source text the vector was computed from, for retrieval to cite back
-  vector VECTOR(1024) NOT NULL        -- voyage-code-3 output dim, see docs/architecture/llm-integration.md §1
+  vector VECTOR(1024) NOT NULL        -- voyage-code-3 output dim, see docs/architecture/09-vector-search-and-llm.md §1
 );
 CREATE INDEX IF NOT EXISTS embeddings_ivfflat ON embeddings USING ivfflat (vector vector_cosine_ops);
 

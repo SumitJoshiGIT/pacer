@@ -1,4 +1,4 @@
-import type { LlmProviderName, SUPPORTED_PROVIDERS } from '@aetherintel/shared';
+import type { LlmProviderName, SUPPORTED_PROVIDERS } from '@pacer/shared';
 
 export type SupportedProvider = (typeof SUPPORTED_PROVIDERS)[number];
 

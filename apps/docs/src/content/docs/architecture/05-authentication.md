@@ -10,6 +10,12 @@ slug: architecture/authentication
 
 Pacer's identity and authorization layer is owned entirely by [Better Auth](https://www.better-auth.com), mounted inside `apps/api` at `/api/v1/auth/*` — see `apps/api/src/auth/better-auth.instance.ts`. This document covers both the backend and the `apps/web` frontend integration, all of which is built and verified.
 
+## Verified email is required {#email-verification}
+
+`requireEmailVerification` is on, so a password account can't sign in until it proves it owns the address. Otherwise someone could register a victim's email ahead of their first OAuth sign-in. In development the verification link is logged, because no mail is sent without `MAILER_HOST`. Production never logs email bodies, since they carry live sign-in links.
+
+`PATCH /users/me` can't change an email: an unverified change would let someone claim an address they don't own. Accounts for local testing are in `infra/postgres/dev-seed/`, and two of them are deliberately unverified, so they can't sign in.
+
 ## Two mechanisms, one reason
 
 There are two separate credential types in play, because they solve two different problems:

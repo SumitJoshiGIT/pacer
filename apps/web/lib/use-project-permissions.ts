@@ -25,5 +25,6 @@ export function useProjectPermissions(projectId: string) {
   return {
     has: (key: string) => permissionSet.has(key),
     isLoading: query.isLoading,
+    isError: query.isError,
   };
 }

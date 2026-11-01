@@ -47,7 +47,7 @@ function extractEntityId(payload: Record<string, unknown> | undefined, key: stri
  * Business logic layered over PaymentService's generic Razorpay wrapper —
  * plans, per-org subscriptions, trial tracking, and pay-as-you-go credit
  * top-ups. Metering itself (checkQuota/recordUsage) lives in
- * @aetherintel/shared so apps/worker's processors can call the identical
+ * @pacer/shared so apps/worker's processors can call the identical
  * logic without a NestJS DI container — this service only composes it for
  * the parts that genuinely need HTTP/DB orchestration (Razorpay calls,
  * plan catalog, usage aggregation for the billing tab's chart).
@@ -143,10 +143,17 @@ export class BillingService {
   }
 
   async startTrial(orgId: string, dto: StartTrialDto): Promise<SubscriptionSummary> {
-    const existing = await this.pool.query<{ status: string }>(`SELECT status FROM subscriptions WHERE org_id = $1`, [orgId]);
+    const existing = await this.pool.query<{ status: string; trial_ends_at: string | null }>(
+      `SELECT status, trial_ends_at FROM subscriptions WHERE org_id = $1`,
+      [orgId],
+    );
     const existingStatus = existing.rows[0]?.status;
     if (existingStatus && existingStatus !== 'cancelled' && existingStatus !== 'inactive') {
       throw new ConflictException('This org already has a subscription — use the change-plan endpoint instead');
+    }
+    // One trial per org: cancelling must not hand out another free period.
+    if (existing.rows[0]?.trial_ends_at) {
+      throw new ConflictException('This org has already used its trial — choose a plan instead');
     }
 
     const plan = await this.requirePlanRow(dto.planId);
@@ -197,9 +204,11 @@ export class BillingService {
     }
     const subscription = await this.paymentService.createSubscription({ planId: razorpayPlanId, notes: { orgId } });
 
+    // 'inactive' until Razorpay reports the new mandate authorized. Marking it
+    // active here would grant the new plan without any payment.
     await this.pool.query(
-      `UPDATE subscriptions SET plan_id = $2, byom_discount = $3, razorpay_subscription_id = $4, status = 'active',
-              current_period_start = now(), token_allowance_used = 0, updated_at = now()
+      `UPDATE subscriptions SET plan_id = $2, byom_discount = $3, razorpay_subscription_id = $4, status = 'inactive',
+              updated_at = now()
         WHERE org_id = $1`,
       [orgId, plan.id, byomDiscount, subscription.id]
     );
@@ -294,16 +303,47 @@ export class BillingService {
     }));
   }
 
-  /** Called only after the caller (RazorpayWebhookController) has already verified the signature — this dispatches an already-trusted event. */
-  async handleWebhookEvent(event: RazorpayWebhookEventDto): Promise<void> {
+  /**
+   * Called only after RazorpayWebhookController has verified the signature.
+   * Razorpay redelivers, so each event id is claimed once. The claim is
+   * released on failure, because that redelivery is then the retry we need.
+   */
+  async handleWebhookEvent(event: RazorpayWebhookEventDto, eventId?: string): Promise<void> {
+    if (eventId) {
+      const claimed = await this.pool.query(`INSERT INTO razorpay_webhook_events (event_id) VALUES ($1) ON CONFLICT DO NOTHING`, [eventId]);
+      if (claimed.rowCount === 0) return;
+    }
+    try {
+      await this.applyWebhookEvent(event);
+    } catch (err) {
+      if (eventId) await this.pool.query(`DELETE FROM razorpay_webhook_events WHERE event_id = $1`, [eventId]);
+      throw err;
+    }
+  }
+
+  private async applyWebhookEvent(event: RazorpayWebhookEventDto): Promise<void> {
     switch (event.event) {
-      case 'subscription.activated':
+      case 'subscription.activated': {
+        const subscriptionId = extractEntityId(event.payload, 'subscription');
+        if (subscriptionId) {
+          // A late activation must not revive a subscription already cancelled.
+          await this.pool.query(
+            `UPDATE subscriptions SET status = 'active', updated_at = now() WHERE razorpay_subscription_id = $1 AND status <> 'cancelled'`,
+            [subscriptionId],
+          );
+        }
+        break;
+      }
       case 'subscription.charged': {
         const subscriptionId = extractEntityId(event.payload, 'subscription');
         if (subscriptionId) {
-          await this.pool.query(`UPDATE subscriptions SET status = 'active', updated_at = now() WHERE razorpay_subscription_id = $1`, [
-            subscriptionId
-          ]);
+          // A successful charge is what starts a billing period.
+          await this.pool.query(
+            `UPDATE subscriptions
+                SET status = 'active', token_allowance_used = 0, current_period_start = now(), updated_at = now()
+              WHERE razorpay_subscription_id = $1 AND status <> 'cancelled'`,
+            [subscriptionId],
+          );
         }
         break;
       }

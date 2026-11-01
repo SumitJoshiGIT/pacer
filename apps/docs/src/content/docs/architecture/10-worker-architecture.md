@@ -131,29 +131,105 @@ RETURNING id
 | `issue_comment`, `pull_request_review_comment` | `payload.comment.body` |
 | `pull_request_review` | `payload.review.body` |
 
-## Event dispatch — what's real, what's still a placeholder
+## Repository sync {#repository-sync}
 
-| Event | What happens today |
+Webhooks say that something changed. They don't guarantee you heard about all of it: deliveries get lost, the worker can be down, and an event for a repo that isn't connected yet is dropped. So webhooks aren't the source of truth for the code graph. GitHub's current state is, and `repositories.head_sha` records how far we've reached.
+
+`RepositorySyncer.sync` (`processors/repository-sync.ts`) has one job: make the stored graph equal the default branch's head. It reads the head, lists the full tree there, diffs it by blob sha against the stored tree (`pipeline/tree-diff.ts`), parses what changed, and writes the delta plus the new cursor in one transaction (`GraphStore.applySyncDelta`). Every situation reduces to that comparison:
+
+| Situation | Result |
 | --- | --- |
-| `push` | Resolves the repo, upserts the `commit_tree`, but still writes exactly **one placeholder `tree_node`** per push (path = the ref, not a real per-file diff) — unchanged from before this pass. Real per-file diffing needs a GitHub API client (installation-token exchange + Contents/Compare API) that doesn't exist anywhere in the repo yet. |
-| `pull_request` | Resolves the repo; re-syncs the `commit_tree` on `synchronize`; always embeds title + body. Graph work is commit-level only — no file-level nodes for the PR's diff. |
-| `issues`, `issue_comment`, `pull_request_review`, `pull_request_review_comment` | Resolves the repo, extracts real text (see above), embeds it. Fully real for the text-embedding half; these events never touch the code graph, by design — they're discussion, not code. |
-| `installation`, `installation_repositories` | Acknowledged and no-opped — allowlist sync is `apps/api`'s job, not this worker's. |
+| New repo (`head_sha` is `NULL`) | Stored tree is empty, so everything is `added` |
+| Missed webhooks or worker downtime | The delta covers the whole gap |
+| Force-push, or a diff too large for the Compare API | Same comparison; no commit list needed |
+| Crash or failure partway | The cursor didn't move, so the next run recomputes the same delta |
+| Two syncs racing | The row lock and cursor check make one lose cleanly |
+
+Because the outcome depends only on current state, events can't arrive "out of order" and nothing needs replaying.
+
+### Triggers
+
+All of these enqueue the same idempotent job onto `repository-sync`, with one job id per repo so a burst collapses into one run:
+
+- **Connect:** `GithubService.addRepository`.
+- **Push to the default branch:** `processPushEvent`. The event is only a hint; pushes to other branches are ignored.
+- **Sweep:** every 15 minutes and at worker startup, for every repo not `disabled`. This is what makes a lost webhook cost latency rather than data, and how a repo in `error` recovers.
+- **Manual:** `POST /projects/:id/repository/sync`, the Resync button.
+
+### The three `commit_trees` streams
+
+`commit_trees.kind` separates rows that look alike but are read for different purposes (migration `001`):
+
+| `kind` | Written by | Read for |
+| --- | --- | --- |
+| `sync` | `applySyncDelta` | Current tree, symbols, edges. Folded in sync order |
+| `commit` | History walk, gap walk | Authorship and file history only |
+| `pr` | `pull_request` events | Anchoring review comments. In neither fold |
+
+The split is what makes ordering safe. Commit dates can't be trusted (rebases rewrite them, and a backfill arrives after newer data), so nothing that determines what exists is ever derived from them. Ownership folds the `commit` stream and is then filtered to paths in the current tree. A current file with no recorded commits has no owner entry, which is honest: its author is unknown, not "whoever ran the sync".
+
+`sync` rows are exempt from the unique index because they're an ordered log: a repo force-pushed A → B → A needs a second row for A, and rewriting the first could destroy its baseline.
+
+### Ownership history
+
+After the first sync, `walkHistory` runs as its own job: up to 2,000 commits within the last 365 days, at one API request per commit. The tree is usable long before it finishes, and it's resumable because recorded commits are skipped and each is written in its own transaction. Later syncs record the commits in their gap the same way, up to 500. Merge commits are skipped so the merger isn't credited with the branch's work. 
+
+A force-push has no linear gap to walk, so the sync that sees one clears `history_completed_at` in the same transaction, and the walk runs again from the new head. The walk also deletes `commit` rows inside its window that the branch no longer contains, so replaced commits aren't counted alongside their rewritten copies. It skips that pruning if the listing hit the cap, because an unlisted commit might just not have been reached. The repo shows `indexed` until the walk finishes. A force-push of a repo whose first walk hasn't finished changes nothing: the walk simply prunes when it completes.
+
+### Discussions
+
+`DiscussionSyncer` catches issues, PRs, comments and reviews up from `discussions_synced_at`. Its first run is a backfill over the same 365-day window. Embedding ids are keyed on the entity (`pr/12`, `comment/991`), so a webhook and a backfill of one item converge on one row, and an edit updates it.
+
+If embeddings aren't configured the cursor stays put, so nothing is marked seen without being embedded.
+
+GitHub has no listing of deletions, so `reconcileDeletions` runs weekly per repo (`discussions_reconciled_at`). It compares stored entity keys, held in `metadata.entityKey`, with complete listings of issues, PRs, comments and review comments, and removes what's gone, including a review comment's anchor. Three details keep it safe:
+
+- Stored keys are read before listing, so an item created during the listing can't look deleted.
+- A listing that reaches the 50,000-item cap is skipped for that run, because an absent item there proves nothing.
+- Reviews are excluded: they have no repo-wide listing, and GitHub doesn't allow deleting a submitted one.
+
+So a deleted item can stay searchable for up to a week if its webhook was lost.
+
+Migration `002` moved older delivery-keyed rows to entity ids. A row is matched to its webhook payload in `ingestion_events` by repo, event kind and exact text, and when an item has several versions the newest is kept. Rows with no matching event are left as they were, without an `entityKey`, so the weekly check ignores them.
+
+### Cost and limits
+
+- Content comes from a tarball, one request for any number of files, when a delta has more than 30 parseable files, and from the Blobs API otherwise. Files over 1 MB are tracked but not parsed.
+- Rate limits delay the job until GitHub's reset time without spending a retry. Other failures retry five times, then set `state = 'error'` and `sync_error`, shown on the project page.
+- `repository-sync` jobs run at `SYNC_CONCURRENCY` (default 2), because they share one rate limit per installation.
+- Each parsed file stores its `importCandidates`, every path its relative imports could mean. When a sync adds or renames a file, `findImportersOf` finds unchanged files that were waiting for it, and those are parsed for edges only. They stay out of the delta, so their nodes remain current. Files last parsed before candidates existed join in at their next edit.
+
+### Repository states
+
+`connected` → `indexing` (first sync running) → `indexed` (tree ready, history still loading) → `live_webhook` (history complete). `error` holds a failed job's message until a later run succeeds, and a force-push returns a `live_webhook` repo to `indexed` while history is rebuilt. Empty repos settle at `indexed`.
+
+## Failed jobs
+
+Ingestion and Slack-query jobs that exhaust their retries go to `ingestion-events-dlq` and `slack-query-events-dlq`. A failed delivery is marked `failed` in `ingestion_idempotency`, and redelivering it from GitHub runs it again. The sweep repairs the graph either way, so the ingestion DLQ matters mainly for discussion events and for inspection.
+
+A Slack reply that fails to post retries rather than disappearing, and a retrieval outage still gets a reply. On shutdown the worker waits up to 30 seconds for running jobs, then exits, and BullMQ retries anything still running.
+
+## Event dispatch
+
+| Event | What happens |
+| --- | --- |
+| `push` | Default branch: enqueues a sync. Other branches and branch deletion: nothing. |
+| `pull_request` | On `opened` and `synchronize`, writes a `pr` snapshot of the changed files. On `opened`, `edited` and `reopened`, embeds title and body. |
+| `issues`, `issue_comment`, `pull_request_review`, `pull_request_review_comment` | Embeds text on actions that can change it, removes the embedding on `deleted`, and anchors review comments to the head snapshot or the current file. |
+| `installation`, `installation_repositories` | Acknowledged; allowlist sync is `apps/api`'s job. |
 
 ## What's still not built {#whats-still-not-built}
 
-Documented as stubs (throwing `NotImplementedError`, not silently no-op'ing — the same convention [the repository map](/orientation/repository-map/) describes), not hidden:
+Stubs throw `NotImplementedError` rather than silently no-op'ing, the convention [the repository map](/orientation/repository-map/) describes:
 
-- **`GraphStore.upsertDependencyEdges`** — dependency-edge population.
-- **Real per-file diffing** for `push` events — blocked on a GitHub API client with installation-token auth.
-- **Slack/Discord processing** (`stripPii` throws unconditionally) — explicitly out of scope, matching [Chapter 8](/architecture/github-integration/)'s FR2 framing.
-- **`processDocsGenerationJob`** and **`reconcileEmbeddings`** — later phases per [Chapter 9 §7](/architecture/vector-search-and-llm/#step-7--gaps-and-build-order).
+- **Slack/Discord processing** (`stripPii` throws unconditionally), matching [Chapter 8](/architecture/github-integration/)'s FR2 framing.
+- **`processDocsGenerationJob`** and **`reconcileEmbeddings`**, per [Chapter 9 §7](/architecture/vector-search-and-llm/#step-7--gaps-and-build-order).
+- **Code embeddings:** the graph holds code structure, but only discussion text is embedded.
+- **Non-default branches:** only the default branch and PR snapshots enter the graph.
 
-The bigger gap sits just outside this file entirely: **nothing in the running system currently pushes a job onto `ingestion-events`.** `apps/api`'s webhook handler verifies the signature, claims idempotency, and logs to `ingestion_events` — but its own code comments say plainly that it stops there; there's no `Queue.add(...)` call anywhere in `apps/api`, and it has no `bullmq`/`ioredis` dependency to make one with. Everything in this chapter is real and independently tested (see below), but a real GitHub webhook can't reach it yet — that producer is the natural next piece of work.
+## Testing the pipeline
 
-## Testing this without a live webhook
-
-Since nothing enqueues a job yet, both the test suite (`apps/worker/src/__tests__/`) and manual verification construct an `IngestionJob` by hand and call `processGithubEvent` or the pipeline classes directly — mocking the `pg` `Pool` for unit tests (`GraphStore`/`PostgresIdempotencyStore`/`RepositoryResolver` all take an injected `Pool`, exactly so this works without a live database), and a real local Postgres for integration-level smoke checks. This is the same shape [Chapter 12](/working-on-pacer/testing-strategy/) recommends generally: fast, DB-mocked unit tests for the pipeline classes' SQL, plus a manual live pass against the real schema before trusting a change.
+Unit tests construct jobs by hand and mock the `Pool`. The sync tests go further: they run against real Postgres with `FakeGithub`, an in-memory repository, and assert convergence (stored tree equals real tree) after each scenario. See [Chapter 13](/working-on-pacer/testing-strategy/) for how to enable them.
 
 ## Related docs
 

@@ -6,6 +6,7 @@ import { NotificationService } from '../notification/notification.service';
 
 jest.mock('../utils/mailer', () => ({
   sendMail: jest.fn().mockResolvedValue(undefined),
+  escapeHtml: jest.requireActual('../utils/mailer').escapeHtml,
 }));
 import { sendMail } from '../utils/mailer';
 

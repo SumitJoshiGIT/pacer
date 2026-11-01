@@ -43,6 +43,24 @@ packages/shared/src/__tests__/   # pure shared logic
 apps/web/src/**/*.test.tsx       # UI components
 ```
 
+## Real Postgres and Redis tests
+
+Some tests skip unless pointed at real services, because mocks can't catch broken SQL or queue semantics. They cover migrations, the graph writer, repository sync, `GraphService`'s queries and BullMQ's job handling. Each test copies a template database, so runs stay isolated.
+
+```bash
+docker run -d --rm --name pacer-test-pg -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=pacer_test \
+  -p 127.0.0.1:55432:5432 -v "$PWD/infra/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro" ankane/pgvector:latest
+docker run -d --rm --name pacer-test-redis -p 127.0.0.1:56379:6379 redis:7-alpine
+
+export TEST_POSTGRES_URL=postgresql://postgres:postgres@127.0.0.1:55432/pacer_test
+export TEST_REDIS_URL=redis://127.0.0.1:56379
+pnpm run test && pnpm run test:api
+```
+
+The template must stay at `init.sql` with no migrations applied, since the tests apply them.
+
+`apps/api/src/authorization.integration.spec.ts` plays the tenant-isolation attacks against a real database: a Lead promoting themselves, cross-org role edits, listing another tenant's data, webhook replays. Add to it whenever a query gains or loses a tenant scope.
+
 ## TDD cycle
 
 1. Add a failing test next to the code under change
@@ -62,16 +80,22 @@ apps/web/src/**/*.test.tsx       # UI components
 
 ## CI expectations
 
-CI should fail the PR when any of these fail:
+`.github/workflows/ci.yml` runs on every push and PR to `main`, with Postgres and Redis as services, so the real-service tests above run there rather than skipping:
 
 ```bash
 pnpm install --frozen-lockfile
-pnpm run typecheck
+pnpm run lint
+pnpm run typecheck             # builds packages/shared first
 pnpm run build
-pnpm run test -- --coverage
+psql "$TEST_POSTGRES_URL" -f infra/postgres/init.sql
+pnpm exec vitest run --coverage # worker and shared
+pnpm run test:api
+pnpm run test:web
 ```
 
-Keep heavy “live GitHub” integration tests behind an explicit flag or a separate workflow job.
+Root `pnpm run test` only collects `__tests__` folders, so it covers worker and shared. `pnpm run ci` runs all of this locally.
+
+Keep tests against live GitHub out of CI: they depend on someone else's repository and a shared rate limit.
 
 ## Related docs
 

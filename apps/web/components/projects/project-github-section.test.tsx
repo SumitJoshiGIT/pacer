@@ -4,17 +4,18 @@ import userEvent from "@testing-library/user-event";
 import { createQueryWrapper } from "@/test-utils/react-query";
 import type { GithubRepoCandidate, IngestionEventSummary, Repository } from "@/lib/github-api";
 
-const { getRepository, getCandidates, getEvents, getInstallUrl, addRepository, removeRepository } = vi.hoisted(() => ({
+const { getRepository, getCandidates, getEvents, getInstallUrl, addRepository, removeRepository, requestRepositorySync } = vi.hoisted(() => ({
   getRepository: vi.fn(),
   getCandidates: vi.fn(),
   getEvents: vi.fn(),
   getInstallUrl: vi.fn(),
   addRepository: vi.fn(),
   removeRepository: vi.fn(),
+  requestRepositorySync: vi.fn(),
 }));
 vi.mock("@/lib/github-api", async () => {
   const actual = await vi.importActual<typeof import("@/lib/github-api")>("@/lib/github-api");
-  return { ...actual, getRepository, getCandidates, getEvents, getInstallUrl, addRepository, removeRepository };
+  return { ...actual, getRepository, getCandidates, getEvents, getInstallUrl, addRepository, removeRepository, requestRepositorySync };
 });
 
 import { ProjectGithubSection } from "./project-github-section";
@@ -111,5 +112,51 @@ describe("ProjectGithubSection", () => {
 
     await user.click(await screen.findByRole("button", { name: /connect github/i }));
     expect(await screen.findByText("Something went wrong.")).toBeInTheDocument();
+  });
+
+  describe("repository sync", () => {
+    const renderSection = () => render(<ProjectGithubSection projectId={projectId} />, { wrapper: createQueryWrapper() });
+
+    it("requests a resync", async () => {
+      getRepository.mockResolvedValue({ ...repo, state: "live_webhook" });
+      getEvents.mockResolvedValue([]);
+      requestRepositorySync.mockResolvedValue(undefined);
+      renderSection();
+      await userEvent.click(await screen.findByRole("button", { name: /resync/i }));
+      await waitFor(() => expect(requestRepositorySync).toHaveBeenCalledWith(projectId));
+    });
+
+    it("disables resync while a sync is running", async () => {
+      getRepository.mockResolvedValue({ ...repo, state: "indexing" });
+      getEvents.mockResolvedValue([]);
+      renderSection();
+      expect(await screen.findByRole("button", { name: /resync/i })).toBeDisabled();
+    });
+
+    it("shows why the last sync failed", async () => {
+      getRepository.mockResolvedValue({ ...repo, state: "error", syncError: "GitHub API request failed: 404" });
+      getEvents.mockResolvedValue([]);
+      renderSection();
+      expect(await screen.findByText(/Last sync failed: GitHub API request failed: 404/)).toBeInTheDocument();
+    });
+
+    it("says when ownership history is still loading", async () => {
+      getRepository.mockResolvedValue({ ...repo, state: "indexed", lastSyncedAt: "2026-06-01T00:00:00Z" });
+      getEvents.mockResolvedValue([]);
+      renderSection();
+      expect(await screen.findByText(/ownership history still loading/)).toBeInTheDocument();
+    });
+  
+    it.each([
+      ["denied", /linked to another organization/],
+      ["unverified", /Couldn't confirm this installation is yours/]
+    ])("explains a %s setup outcome from the redirect", async (outcome, message) => {
+      window.history.pushState({}, "", `?github_setup=${outcome}`);
+      getRepository.mockResolvedValue(null);
+      getCandidates.mockResolvedValue([]);
+      renderSection();
+      expect(await screen.findByText(message)).toBeInTheDocument();
+      window.history.pushState({}, "", "/");
+    });
   });
 });

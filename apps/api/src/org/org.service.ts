@@ -1,5 +1,5 @@
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
-import type { Pool } from 'pg';
+import { ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import type { Pool, PoolClient } from 'pg';
 import { buildSetClause } from '../database/build-set-clause';
 import { PG_POOL } from '../database/database.module';
 import { paginate } from '../database/paginate';
@@ -10,6 +10,8 @@ import { UpdateOrgDto } from './dto/update-org.dto';
 import { UpdateOrgMemberDto } from './dto/update-org-member.dto';
 import { FindOrgsQueryDto } from './dto/find-orgs-query.dto';
 import { Org, OrgMember } from './interfaces/org.interface';
+import { SYSTEM_ROLE_PERMISSIONS } from '../role/permission-catalog';
+import { RoleService } from '../role/role.service';
 
 interface OrgRow {
   id: string;
@@ -57,7 +59,10 @@ function slugify(name: string): string {
 
 @Injectable()
 export class OrgService {
-  constructor(@Inject(PG_POOL) private readonly pool: Pool) {}
+  constructor(
+    @Inject(PG_POOL) private readonly pool: Pool,
+    private readonly roleService: RoleService,
+  ) {}
 
   // Transactional: an org whose creator wasn't inserted as its first admin
   // member would be immediately unmanageable by them once OrgRolesGuard is
@@ -87,12 +92,13 @@ export class OrgService {
     }
   }
 
-  findAll(query: FindOrgsQueryDto): Promise<PaginatedResult<Org>> {
-    const values: unknown[] = [];
-    let whereSql = '';
+  /** Only orgs the caller belongs to. */
+  findAll(query: FindOrgsQueryDto, userId: string): Promise<PaginatedResult<Org>> {
+    const values: unknown[] = [userId];
+    let whereSql = ` WHERE id IN (SELECT org_id FROM org_members WHERE user_id = $1)`;
     if (query.search) {
       values.push(`%${query.search}%`);
-      whereSql = ` WHERE name ILIKE $${values.length}`;
+      whereSql += ` AND name ILIKE $${values.length}`;
     }
 
     return paginate<OrgRow, Org>(this.pool, {
@@ -156,20 +162,63 @@ export class OrgService {
   // InvitationService.accept() once the invited user confirms, per this
   // feature's whole point (see invitation/invitation.service.ts).
 
-  async updateMember(orgId: string, userId: string, dto: UpdateOrgMemberDto): Promise<OrgMember> {
+  async updateMember(orgId: string, userId: string, dto: UpdateOrgMemberDto, actorId: string): Promise<OrgMember> {
     if (dto.roleId) {
       await this.assertOrgScopeRole(orgId, dto.roleId);
     }
 
     const { setSql, values } = buildSetClause({ role: dto.role, role_id: dto.roleId });
-    const result = await this.pool.query<OrgMemberRow>(
-      `UPDATE org_members SET ${setSql} WHERE org_id = $${values.length + 1} AND user_id = $${values.length + 2} RETURNING *`,
-      [...values, orgId, userId],
-    );
-    if (result.rows.length === 0) {
-      throw new NotFoundException('Organization member not found');
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const target = await client.query<OrgMemberRow>(`SELECT * FROM org_members WHERE org_id = $1 AND user_id = $2 FOR UPDATE`, [orgId, userId]);
+      if (target.rows.length === 0) {
+        throw new NotFoundException('Organization member not found');
+      }
+      await this.assertMayAssign(orgId, actorId, target.rows[0], dto);
+      if (target.rows[0].role === 'admin' && dto.role && dto.role !== 'admin') {
+        await this.assertNotLastAdmin(client, orgId);
+      }
+      const result = await client.query<OrgMemberRow>(
+        `UPDATE org_members SET ${setSql} WHERE org_id = $${values.length + 1} AND user_id = $${values.length + 2} RETURNING *`,
+        [...values, orgId, userId],
+      );
+      await client.query('COMMIT');
+      return mapOrgMemberRow(result.rows[0]);
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
     }
-    return mapOrgMemberRow(result.rows[0]);
+  }
+
+  /**
+   * org:members:manage means managing people, not granting power the caller
+   * doesn't hold: anything assigned must be a subset of the actor's own
+   * permissions, and only someone who can govern the org may touch an admin.
+   * Without this a Lead could make themselves admin.
+   */
+  private async assertMayAssign(orgId: string, actorId: string, target: OrgMemberRow, dto: UpdateOrgMemberDto): Promise<void> {
+    const held = await this.roleService.getEffectivePermissions(actorId, { orgId });
+    if (target.role === 'admin' && !held.has('org:manage')) {
+      throw new ForbiddenException('Only an admin can change another admin');
+    }
+    const granted = [
+      ...(dto.role ? SYSTEM_ROLE_PERMISSIONS[dto.role] : []),
+      ...(dto.roleId ? await this.roleService.getRolePermissionKeys(dto.roleId) : []),
+    ];
+    if (granted.some((key) => !held.has(key))) {
+      throw new ForbiddenException('You cannot assign a role with permissions you do not hold');
+    }
+  }
+
+  // Locks every admin row, so two admins demoting each other can't both pass.
+  private async assertNotLastAdmin(client: PoolClient, orgId: string): Promise<void> {
+    const admins = await client.query(`SELECT user_id FROM org_members WHERE org_id = $1 AND role = 'admin' FOR UPDATE`, [orgId]);
+    if (admins.rows.length <= 1) {
+      throw new ConflictException('An organization must keep at least one admin');
+    }
   }
 
   // Guards against assigning a role that doesn't exist, belongs to a
@@ -190,13 +239,28 @@ export class OrgService {
     }
   }
 
+  // Removes what membership unlocked as well. A team grant or direct project
+  // role would otherwise keep working after the person leaves the org.
   async removeMember(orgId: string, userId: string): Promise<void> {
-    const result = await this.pool.query(
-      `DELETE FROM org_members WHERE org_id = $1 AND user_id = $2 RETURNING user_id`,
-      [orgId, userId],
-    );
-    if (result.rowCount === 0) {
-      throw new NotFoundException('Organization member not found');
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const target = await client.query<OrgMemberRow>(`SELECT * FROM org_members WHERE org_id = $1 AND user_id = $2 FOR UPDATE`, [orgId, userId]);
+      if (target.rows.length === 0) {
+        throw new NotFoundException('Organization member not found');
+      }
+      if (target.rows[0].role === 'admin') {
+        await this.assertNotLastAdmin(client, orgId);
+      }
+      await client.query(`DELETE FROM team_members WHERE user_id = $1 AND team_id IN (SELECT id FROM teams WHERE org_id = $2)`, [userId, orgId]);
+      await client.query(`DELETE FROM project_members WHERE user_id = $1 AND project_id IN (SELECT id FROM projects WHERE org_id = $2)`, [userId, orgId]);
+      await client.query(`DELETE FROM org_members WHERE org_id = $1 AND user_id = $2`, [orgId, userId]);
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
     }
   }
 }

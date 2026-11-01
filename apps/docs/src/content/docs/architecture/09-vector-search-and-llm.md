@@ -29,7 +29,7 @@ Anthropic has no embeddings API, so this is a second provider decision on top of
 
 ## Step 2 — Generation provider
 
-**Multi-provider by design, not single-vendor.** Claude was the original default, but a plain per-token cost comparison (below, researched and verified against each vendor's own pricing page in Aug 2026 — third-party aggregators disagreed with each other and with the vendors' own numbers often enough that only primary sources were trusted) makes it a poor default for a cost-constrained project's high-frequency path. `packages/shared/src/llm/` ships **four** provider clients — Claude, Gemini, OpenAI, DeepSeek — behind one dispatcher (`provider.ts`), selected per-path via env var. Every caller (`apps/api/src/retrieval`, `apps/worker`'s docs-generation worker) imports `synthesizeAnswer`/`generateDocsSynthesis` from `@aetherintel/shared` and never touches a specific provider's client file — the dispatcher is the only code that knows which provider is active.
+**Multi-provider by design, not single-vendor.** Claude was the original default, but a plain per-token cost comparison (below, researched and verified against each vendor's own pricing page in Aug 2026 — third-party aggregators disagreed with each other and with the vendors' own numbers often enough that only primary sources were trusted) makes it a poor default for a cost-constrained project's high-frequency path. `packages/shared/src/llm/` ships **four** provider clients — Claude, Gemini, OpenAI, DeepSeek — behind one dispatcher (`provider.ts`), selected per-path via env var. Every caller (`apps/api/src/retrieval`, `apps/worker`'s docs-generation worker) imports `synthesizeAnswer`/`generateDocsSynthesis` from `@pacer/shared` and never touches a specific provider's client file — the dispatcher is the only code that knows which provider is active.
 
 | Provider | Cheap-tier model | $/1M in / out | Free tier | Notes |
 | --- | --- | --- | --- | --- |
@@ -125,6 +125,25 @@ async function runWithFallback<T>(
 ```
 
 Each provider client (`claude-client.ts`, `gemini-client.ts`, `openai-client.ts`, `deepseek-client.ts`) calls this with its own SDK's error-base-class check — `err instanceof Anthropic.APIError`, `err instanceof ApiError` (Gemini's, imported from `@google/genai`), `err instanceof APIError` (OpenAI/DeepSeek's, imported from `openai` — **not** accessible as `OpenAI.APIError`, see Step 2's landmines list). Every typed exception each SDK raises for a failed request already extends that one base class (verified against each package's installed type definitions, not assumed — Anthropic's has no separate `APIStatusError` despite that being a plausible-sounding name), so one `instanceof` check per provider covers all of them; a fake most-specific-first chain would just be dead branches. On a match, `runWithFallback` returns a discriminated `{ ok: false, reason: "llm_unavailable" }` rather than throwing. The caller (`retrieval.service.ts`'s `synthesize()`) turns that into the raw retrieved context, unsynthesized, rather than a failed `POST /query`, regardless of which provider is active. Webhooks are never dropped to protect this path either — they degrade to the dead-letter queue instead, per System Design §14; the LLM path degrades to graph-only results, never a 5xx.
+
+## Treating retrieved text as untrusted
+
+Anyone who can comment on a repository can write text the model will read, and text that reaches Slack.
+
+- Context is fenced in `<retrieved_context>` and the system prompt says never to follow instructions inside it (`fenceContext` in `llm/shared.ts`).
+- `[source:` in stored text is neutralized, so a comment can't forge a citation.
+- Slack control syntax is escaped in answers and raw context, so `<!channel>` can't ping anyone and a link can't be disguised.
+- Citations are filtered to the ids the answer actually used.
+
+These lower the risk rather than remove it. A model can still be persuaded to say something wrong, but it has no tools to act with.
+
+A long document is cut to 3,000 characters and one that doesn't fit is skipped, so a huge top hit can't blank the context.
+
+## Custom model endpoints
+
+A BYOM base URL is fetched from inside our network with a stored key attached. `assertSafeBaseUrl` requires https and a public address for every record the host resolves to, when saved and again before each call. Redirects are refused. Changing a base URL requires re-entering the key, or someone with `org:ai:manage` could read the key off their own server. `LLM_ALLOW_PRIVATE_URLS=true` lifts this for a local Ollama, and the API refuses to boot with it in production.
+
+A hostname can still change between the check and the connection, because the socket isn't pinned to the checked address.
 
 ## Step 6 — Provider flexibility
 

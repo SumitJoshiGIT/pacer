@@ -112,11 +112,6 @@ interface ViewAllLeafData extends Record<string, unknown> {
   label: string;
 }
 
-function dirOf(path: string): string {
-  const i = path.lastIndexOf("/");
-  return i === -1 ? "" : path.slice(0, i);
-}
-
 // Fixed hue, alpha scaled by ownership share — literal rgba, not a CSS
 // color-mix()/opacity-utility: this environment's Chrome mis-renders
 // color-mix(oklab, ..., transparent), which is exactly what Tailwind's
@@ -137,11 +132,6 @@ const STATUS_COLOR: Record<string, string> = {
 
 function authorKey(owner: OwnershipEntry["owners"][number]): string {
   return owner.authorEmail ?? owner.authorName ?? "unknown";
-}
-
-function initialOf(owner: OwnershipEntry["owners"][number]): string {
-  const label = owner.authorName ?? owner.authorEmail ?? "?";
-  return label.charAt(0).toUpperCase();
 }
 
 function formatDateTime(value: string | null): string {
@@ -640,7 +630,9 @@ export function ProjectGraphCanvasSection({
   // Default: jump to the Code Graph route's commit-history view for that
   // file. Callers only need to override this when embedding the canvas
   // somewhere that isn't the merged Explorer route (not currently done).
-  const handleSelectFile = onSelectFile ?? ((path: string) => router.push(`/dashboard/projects/${projectId}/graph?path=${encodeURIComponent(path)}`));
+  // The homepage demo has no real project to open.
+  const handleSelectFile =
+    onSelectFile ?? ((path: string) => (demoData ? undefined : router.push(`/dashboard/projects/${projectId}/graph?path=${encodeURIComponent(path)}`)));
 
   const [searchQuery, setSearchQuery] = useState("");
   const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(new Set());

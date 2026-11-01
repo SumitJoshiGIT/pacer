@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import { createQueryWrapper } from "@/test-utils/react-query";
-import type { ProjectGraph, Ownership, FileHistoryEntry, FileTreeEntry } from "@/lib/graph-api";
+import type { ProjectGraph, FileHistoryEntry, FileTreeEntry } from "@/lib/graph-api";
 
 const { getGraph, getOwnership, getFileHistory } = vi.hoisted(() => ({
   getGraph: vi.fn(),

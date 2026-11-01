@@ -160,7 +160,7 @@ describe('RoleService', () => {
         .mockResolvedValueOnce({ rows: [roleRow] }) // findOne
         .mockResolvedValueOnce({ rows: [{ ...roleRow, name: 'Support Lead' }] }); // UPDATE
 
-      const result = await service.update('role-1', { name: 'Support Lead' });
+      const result = await service.update('org-1', 'role-1', { name: 'Support Lead' });
 
       expect(query.mock.calls[1][0]).toContain('UPDATE roles');
       expect(result.name).toBe('Support Lead');
@@ -168,17 +168,17 @@ describe('RoleService', () => {
 
     it('rejects updating a system role', async () => {
       query.mockResolvedValueOnce({ rows: [{ ...roleRow, is_system: true }] });
-      await expect(service.update('role-1', { name: 'New name' })).rejects.toThrow(BadRequestException);
+      await expect(service.update('org-1', 'role-1', { name: 'New name' })).rejects.toThrow(BadRequestException);
     });
 
     it('rejects deleting a system role', async () => {
       query.mockResolvedValueOnce({ rows: [{ ...roleRow, is_system: true }] });
-      await expect(service.remove('role-1')).rejects.toThrow(BadRequestException);
+      await expect(service.remove('org-1', 'role-1')).rejects.toThrow(BadRequestException);
     });
 
     it('rejects deleting a role currently assigned to a member or grant', async () => {
       query.mockResolvedValueOnce({ rows: [roleRow] }).mockResolvedValueOnce({ rowCount: 1 });
-      await expect(service.remove('role-1')).rejects.toThrow(ConflictException);
+      await expect(service.remove('org-1', 'role-1')).rejects.toThrow(ConflictException);
     });
 
     it('deletes an unassigned custom role', async () => {
@@ -186,7 +186,7 @@ describe('RoleService', () => {
         .mockResolvedValueOnce({ rows: [roleRow] })
         .mockResolvedValueOnce({ rowCount: 0 })
         .mockResolvedValueOnce({ rowCount: 1 });
-      await service.remove('role-1');
+      await service.remove('org-1', 'role-1');
       expect(query.mock.calls[2][0]).toContain('DELETE FROM roles');
     });
 
@@ -199,19 +199,19 @@ describe('RoleService', () => {
   describe('setRolePermissions', () => {
     it('rejects an unknown permission key', async () => {
       query.mockResolvedValueOnce({ rows: [roleRow] });
-      await expect(service.setRolePermissions('role-1', ['not:a:real:permission'])).rejects.toThrow(
+      await expect(service.setRolePermissions('org-1', 'role-1', ['not:a:real:permission'])).rejects.toThrow(
         BadRequestException,
       );
     });
 
     it("rejects a permission whose scope doesn't match the role's scope", async () => {
       query.mockResolvedValueOnce({ rows: [roleRow] }); // scope='org'
-      await expect(service.setRolePermissions('role-1', ['project:read'])).rejects.toThrow(BadRequestException);
+      await expect(service.setRolePermissions('org-1', 'role-1', ['project:read'])).rejects.toThrow(BadRequestException);
     });
 
     it('rejects changing a system role\'s permissions', async () => {
       query.mockResolvedValueOnce({ rows: [{ ...roleRow, is_system: true }] });
-      await expect(service.setRolePermissions('role-1', ['org:members:read'])).rejects.toThrow(BadRequestException);
+      await expect(service.setRolePermissions('org-1', 'role-1', ['org:members:read'])).rejects.toThrow(BadRequestException);
     });
 
     it('replaces the permission set inside a transaction', async () => {
@@ -226,7 +226,7 @@ describe('RoleService', () => {
       });
       query.mockResolvedValueOnce({ rows: [{ key: 'org:members:read' }] }); // getRolePermissionKeys after commit
 
-      const result = await service.setRolePermissions('role-1', ['org:members:read']);
+      const result = await service.setRolePermissions('org-1', 'role-1', ['org:members:read']);
 
       expect(clientQuery).toHaveBeenCalledWith('BEGIN');
       expect(clientQuery).toHaveBeenCalledWith(expect.stringContaining('DELETE FROM role_permissions'), ['role-1']);

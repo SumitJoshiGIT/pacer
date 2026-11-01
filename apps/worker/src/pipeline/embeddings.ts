@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { embedTexts } from "@aetherintel/shared";
+import { embedTexts } from "@pacer/shared";
 import { pool } from "./pool.js";
 
 export type EmbeddingSourceType = "code" | "pr" | "issue" | "comment" | "review" | "chat";
@@ -33,6 +33,19 @@ export function computeEmbeddingId(params: ComputeEmbeddingIdParams): string {
   return createHash("sha256").update(`${repoId}:${commitSha}:${filePath}:${nodeHash}:${sourceType}`).digest("hex");
 }
 
+/**
+ * Identity for an embedded discussion item: `pr/12`, `issue/12`, `comment/991`.
+ * Deliberately excludes anything delivery-specific, so a webhook and a backfill
+ * of the same item, or two edits of it, converge on one row.
+ */
+export function computeEntityEmbeddingId(repoId: string, sourceType: EmbeddingSourceType, entityKey: string): string {
+  return computeEmbeddingId({ repoId, commitSha: "entity", filePath: entityKey, nodeHash: "entity", sourceType });
+}
+
+export function discussionEmbeddingsConfigured(): boolean {
+  return Boolean(process.env.VOYAGE_API_KEY) || process.env.MOCK_EMBEDDINGS === "true";
+}
+
 /** Turns discussion/code text into vectors and upserts them into pgvector. */
 export class EmbeddingPipeline {
   async embed(texts: string[]): Promise<number[][]> {
@@ -45,6 +58,10 @@ export class EmbeddingPipeline {
    * builds `text` from real extracted content), but a batch shouldn't fail
    * wholesale over one malformed input if that ever changes.
    */
+  async delete(embeddingId: string): Promise<void> {
+    await pool.query(`DELETE FROM embeddings WHERE embedding_id = $1`, [embeddingId]);
+  }
+
   async upsert(inputs: EmbeddingInput[]): Promise<void> {
     const embeddable = inputs.filter((input): input is EmbeddingInput & { text: string } => {
       if (!input.text) {

@@ -47,6 +47,16 @@ docker compose up -d postgres redis
 
 Brings up Postgres (with init SQL) and Redis for queues, detached. Name the services explicitly — a bare `docker compose up` also builds and starts `api`/`worker`/`web` from their own Dockerfiles, which then compete with step 4's `pnpm dev` processes for the same ports. `--build` isn't needed here either: `postgres`/`redis` use prebuilt images, not a local Dockerfile.
 
+Then apply schema migrations. `init.sql` only runs on an empty volume, so existing databases need this too, after any pull that adds a file to `infra/postgres/migrations`:
+
+```bash
+pnpm run db:migrate
+```
+
+Run this before starting the API, and restart the API if it was already running. Until the schema matches what Better Auth expects, every `/api/v1/auth/*` route returns 500 with `SchemaMismatchError`, and a running API keeps failing after you migrate.
+
+Google and GitHub sign-in stay off until `GOOGLE_CLIENT_ID`/`GOOGLE_SECRET` and `GITHUB_CLIENT_ID`/`GITHUB_SECRET` are set. The API logs a warning for each missing provider at boot, and those buttons show an error. Email sign-in works without them.
+
 ## 4. Start application services
 
 Open three terminals from the repo root:

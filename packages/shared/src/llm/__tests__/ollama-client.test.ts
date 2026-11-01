@@ -21,6 +21,7 @@ async function collect(stream: AsyncIterable<string>): Promise<string> {
 }
 
 describe("ollama-client", () => {
+  beforeEach(() => vi.stubEnv("LLM_ALLOW_PRIVATE_URLS", "true"));
   const config: ProviderConfig = { provider: "ollama", baseUrl: "http://localhost:11434", model: "llama3.1" };
 
   beforeEach(() => {

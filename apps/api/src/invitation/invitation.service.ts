@@ -2,7 +2,7 @@ import { ConflictException, ForbiddenException, Inject, Injectable, NotFoundExce
 import type { Pool } from 'pg';
 import { PG_POOL } from '../database/database.module';
 import { throwOnPgWriteError } from '../database/pg-errors';
-import { sendMail } from '../utils/mailer';
+import { escapeHtml, sendMail } from '../utils/mailer';
 import { NotificationService } from '../notification/notification.service';
 import { CreateOrgInvitationDto } from './dto/create-org-invitation.dto';
 import { CreateProjectInvitationDto } from './dto/create-project-invitation.dto';
@@ -345,7 +345,7 @@ export class InvitationService {
     await sendMail({
       to: invitee.email,
       subject: title,
-      html: `<p>Hi ${invitee.name || invitee.email},</p><p>${title} (role: ${invitation.role}). Confirm or decline from your inbox.</p><p><a href="${inboxUrl}">${inboxUrl}</a></p>`,
+      html: `<p>Hi ${escapeHtml(invitee.name || invitee.email)},</p><p>${escapeHtml(title)} (role: ${escapeHtml(invitation.role)}). Confirm or decline from your inbox.</p><p><a href="${inboxUrl}">${inboxUrl}</a></p>`,
     });
   }
 }

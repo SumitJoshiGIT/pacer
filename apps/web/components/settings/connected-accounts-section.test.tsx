@@ -87,7 +87,7 @@ describe("ConnectedAccountsSection", () => {
     render(<ConnectedAccountsSection />);
 
     await user.click(screen.getAllByRole("button", { name: "Disconnect" })[0]);
-    await waitFor(() => expect(unlinkAccount).toHaveBeenCalledWith({ providerId: "google" }));
+    await waitFor(() => expect(unlinkAccount).toHaveBeenCalledWith({ accountId: "1" }));
     expect(refetch).toHaveBeenCalled();
   });
 

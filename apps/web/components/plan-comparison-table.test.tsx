@@ -1,31 +1,22 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { PlanComparisonTable } from "./plan-comparison-table";
 
 describe("PlanComparisonTable", () => {
-  it("renders the three plan column headers", () => {
+  it("renders the three real plans", () => {
     render(<PlanComparisonTable />);
-    expect(screen.getByText("Free")).toBeInTheDocument();
-    expect(screen.getByText("Startup")).toBeInTheDocument();
-    expect(screen.getByText("Enterprise")).toBeInTheDocument();
+    for (const name of ["Starter", "Growth", "Team"]) expect(screen.getByText(name)).toBeInTheDocument();
   });
 
-  it("renders every feature row", () => {
+  it("quotes the prices the database seeds, so the two can't drift apart", () => {
+    const sql = readFileSync(join(__dirname, "../../../infra/postgres/init.sql"), "utf8");
     render(<PlanComparisonTable />);
-    expect(screen.getByText("Repositories")).toBeInTheDocument();
-    expect(screen.getByText("SSO")).toBeInTheDocument();
-    expect(screen.getByText("Dedicated support")).toBeInTheDocument();
-  });
-
-  it("renders check/minus icons for boolean feature cells", () => {
-    render(<PlanComparisonTable />);
-    expect(screen.getAllByLabelText("Included").length).toBeGreaterThan(0);
-    expect(screen.getAllByLabelText("Not included").length).toBeGreaterThan(0);
-  });
-
-  it("renders quantitative values as plain text", () => {
-    render(<PlanComparisonTable />);
-    expect(screen.getAllByText("Unlimited").length).toBeGreaterThan(0);
-    expect(screen.getByText("500k")).toBeInTheDocument();
+    for (const [, base, token] of sql.matchAll(/\('\w+', '\w+', (\d+), (\d+), \d+, \d\)/g)) {
+      const rupees = (paise: number) => `₹${(paise / 100).toLocaleString("en-IN")}`;
+      expect(screen.getByText(rupees(Number(base) + Number(token)))).toBeInTheDocument();
+      expect(screen.getByText(rupees(Number(base)))).toBeInTheDocument();
+    }
   });
 });

@@ -8,14 +8,14 @@ interface KpiCardProps {
   title: string;
   value: string;
   hint: string;
-  /** Secondary comparison metric, e.g. "+2 this week" (design-strategy.md KPI-card anatomy). */
+  /** Secondary comparison metric, e.g. "+2 this week" (docs/frontend/11-design-strategy.md KPI-card anatomy). */
   comparison?: string;
   /** Recent values for a sparkline trend — omit to render the plain (v1-shape) card. */
   trend?: number[];
   status?: { status: Status; label: string };
 }
 
-// Anatomy per design-strategy.md: one primary number, one secondary
+// Anatomy per docs/frontend/11-design-strategy.md: one primary number, one secondary
 // comparison, one small visual (sparkline) — capped at three elements, no
 // more, so cards stay glanceable rather than turning into mini-dashboards.
 export function KpiCard({ title, value, hint, comparison, trend, status }: KpiCardProps) {

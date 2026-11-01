@@ -27,26 +27,26 @@ export class OrgRolesController {
 
   @RequirePermission('org:roles:manage')
   @Patch(':roleId')
-  update(@Param('roleId') roleId: string, @Body() dto: UpdateRoleDto) {
-    return this.roleService.update(roleId, dto);
+  update(@Param('orgId') orgId: string, @Param('roleId') roleId: string, @Body() dto: UpdateRoleDto) {
+    return this.roleService.update(orgId, roleId, dto);
   }
 
   @RequirePermission('org:roles:manage')
   @Delete(':roleId')
-  remove(@Param('roleId') roleId: string) {
-    return this.roleService.remove(roleId);
+  remove(@Param('orgId') orgId: string, @Param('roleId') roleId: string) {
+    return this.roleService.remove(orgId, roleId);
   }
 
   @RequirePermission('org:roles:read')
   @Get(':roleId/permissions')
-  getPermissions(@Param('roleId') roleId: string) {
-    return this.roleService.getRolePermissionKeys(roleId);
+  getPermissions(@Param('orgId') orgId: string, @Param('roleId') roleId: string) {
+    return this.roleService.getRolePermissionKeysInOrg(orgId, roleId);
   }
 
   @RequirePermission('org:roles:manage')
   @Put(':roleId/permissions')
-  setPermissions(@Param('roleId') roleId: string, @Body() dto: SetRolePermissionsDto) {
-    return this.roleService.setRolePermissions(roleId, dto.permissionKeys);
+  setPermissions(@Param('orgId') orgId: string, @Param('roleId') roleId: string, @Body() dto: SetRolePermissionsDto) {
+    return this.roleService.setRolePermissions(orgId, roleId, dto.permissionKeys);
   }
 }
 

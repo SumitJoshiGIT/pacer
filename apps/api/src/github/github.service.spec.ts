@@ -1,14 +1,17 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { createHmac } from 'node:crypto';
-import { NotFoundException } from '@nestjs/common';
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { GithubService } from './github.service';
 import { PG_POOL } from '../database/database.module';
-import { INGESTION_QUEUE } from '../queue/queue.module';
+import { INGESTION_QUEUE, REPOSITORY_SYNC_QUEUE } from '../queue/queue.module';
+import { SHARED_GITHUB } from './shared-github.provider';
 
 describe('GithubService', () => {
   let service: GithubService;
   const query = jest.fn();
   const queueAdd = jest.fn();
+  const syncAdd = jest.fn();
+  const getAppInstallation = jest.fn();
   const ORIGINAL_ENV = process.env;
 
   beforeEach(async () => {
@@ -23,7 +26,9 @@ describe('GithubService', () => {
       providers: [
         GithubService,
         { provide: PG_POOL, useValue: { query } },
-        { provide: INGESTION_QUEUE, useValue: { add: queueAdd } },
+        { provide: INGESTION_QUEUE, useValue: { add: queueAdd, remove: jest.fn() } },
+        { provide: REPOSITORY_SYNC_QUEUE, useValue: { add: syncAdd } },
+        { provide: SHARED_GITHUB, useValue: { getAppInstallation } },
       ],
     }).compile();
 
@@ -118,21 +123,65 @@ describe('GithubService', () => {
       );
     });
 
-    it('backfills org_id onto the installation and redirects to the project on a valid session', async () => {
-      const state = service.buildInstallUrl('project-1').split('state=')[1];
-      query.mockResolvedValueOnce({ rows: [{ org_id: 'org-1' }] }); // projects lookup
-      query.mockResolvedValueOnce({ rows: [] }); // github_installations upsert
+    describe('linking an installation', () => {
+      const start = () => service.buildInstallUrl('project-1').split('state=')[1];
+      const justCreated = () => ({ createdAt: new Date().toISOString(), accountLogin: 'acme' });
+      const project = () => query.mockResolvedValueOnce({ rows: [{ org_id: 'org-1' }] });
+      const redirect = (outcome: string) => `http://localhost:3000/dashboard/projects/project-1?github_setup=${outcome}`;
 
-      const url = await service.handleSetupCallback('install-1', state);
+      it('claims an installation created during this flow', async () => {
+        project();
+        query.mockResolvedValueOnce({ rows: [{ org_id: null }] }); // written first by the webhook
+        query.mockResolvedValueOnce({ rowCount: 1 });
+        getAppInstallation.mockResolvedValue(justCreated());
 
-      expect(url).toBe(
-        'http://localhost:3000/dashboard/projects/project-1?github_setup=complete',
-      );
-      expect(query).toHaveBeenCalledTimes(2);
-      expect(query.mock.calls[1][0]).toContain(
-        'INSERT INTO github_installations',
-      );
-      expect(query.mock.calls[1][1]).toEqual(['install-1', 'org-1']);
+        await expect(service.handleSetupCallback('install-1', start())).resolves.toBe(redirect('complete'));
+        expect(query.mock.calls[2][0]).toContain('WHERE github_installations.org_id IS NULL');
+        expect(query.mock.calls[2][1]).toEqual(['install-1', 'org-1']);
+      });
+
+      it("never moves an installation linked to another org, without even asking GitHub", async () => {
+        project();
+        query.mockResolvedValueOnce({ rows: [{ org_id: 'victim-org' }] });
+
+        await expect(service.handleSetupCallback('install-1', start())).resolves.toBe(redirect('denied'));
+        expect(getAppInstallation).not.toHaveBeenCalled();
+        expect(query).toHaveBeenCalledTimes(2);
+      });
+
+      it('refuses to claim an installation older than this flow', async () => {
+        project();
+        query.mockResolvedValueOnce({ rows: [{ org_id: null }] });
+        getAppInstallation.mockResolvedValue({ createdAt: '2020-01-01T00:00:00Z', accountLogin: 'victim' });
+
+        await expect(service.handleSetupCallback('install-1', start())).resolves.toBe(redirect('unverified'));
+        expect(query).toHaveBeenCalledTimes(2);
+      });
+
+      it('denies an installation GitHub has never heard of', async () => {
+        project();
+        query.mockResolvedValueOnce({ rows: [] });
+        getAppInstallation.mockResolvedValue(null);
+
+        await expect(service.handleSetupCallback('install-1', start())).resolves.toBe(redirect('denied'));
+      });
+
+      it('loses cleanly when another org claims it mid-flight', async () => {
+        project();
+        query.mockResolvedValueOnce({ rows: [] });
+        query.mockResolvedValueOnce({ rowCount: 0 });
+        getAppInstallation.mockResolvedValue(justCreated());
+
+        await expect(service.handleSetupCallback('install-1', start())).resolves.toBe(redirect('denied'));
+      });
+
+      it('is a no-op when already linked to this org, so reconfiguring still works', async () => {
+        project();
+        query.mockResolvedValueOnce({ rows: [{ org_id: 'org-1' }] });
+
+        await expect(service.handleSetupCallback('install-1', start())).resolves.toBe(redirect('complete'));
+        expect(getAppInstallation).not.toHaveBeenCalled();
+      });
     });
 
     it('skips the installation upsert when the project has no org_id yet, but still redirects to complete', async () => {
@@ -150,7 +199,7 @@ describe('GithubService', () => {
     it('consumes the state token so it cannot be replayed', async () => {
       const state = service.buildInstallUrl('project-1').split('state=')[1];
       query.mockResolvedValueOnce({ rows: [{ org_id: 'org-1' }] });
-      query.mockResolvedValueOnce({ rows: [] });
+      query.mockResolvedValueOnce({ rows: [{ org_id: 'org-1' }] });
       await service.handleSetupCallback('install-1', state);
 
       query.mockClear();
@@ -349,7 +398,36 @@ describe('GithubService', () => {
   });
 
   describe('addRepository', () => {
+    const dto = { githubRepoId: '1', fullName: 'org/repo', installationId: 'inst-1' };
+    const inserted = { id: 'repo-1', project_id: 'project-1', github_repo_id: '1', full_name: 'org/repo', installation_id: 'inst-1', state: 'connected', head_sha: null };
+
+    it('refuses a repo the project org has no installation for, before writing or syncing', async () => {
+      query.mockResolvedValueOnce({ rows: [] });
+
+      await expect(service.addRepository('project-1', dto)).rejects.toThrow(ForbiddenException);
+
+      expect(query).toHaveBeenCalledTimes(1);
+      expect(query.mock.calls[0][1]).toEqual(['project-1', 'inst-1', '1']);
+      expect(syncAdd).not.toHaveBeenCalled();
+    });
+
+    it('enqueues the first sync, keyed so duplicates collapse', async () => {
+      query.mockResolvedValueOnce({ rows: [{}] }).mockResolvedValueOnce({ rows: [inserted] });
+
+      await service.addRepository('project-1', dto);
+
+      expect(syncAdd).toHaveBeenCalledWith('sync', { repositoryId: 'repo-1', reason: 'connect' }, { jobId: 'sync-repo-1' });
+    });
+
+    it('still connects the repository when Redis is down, leaving it for the sweep', async () => {
+      query.mockResolvedValueOnce({ rows: [{}] }).mockResolvedValueOnce({ rows: [inserted] });
+      syncAdd.mockRejectedValueOnce(new Error('redis down'));
+
+      await expect(service.addRepository('project-1', dto)).resolves.toMatchObject({ id: 'repo-1' });
+    });
+
     it('maps a conflict (23505) to ConflictException with a friendly message', async () => {
+      query.mockResolvedValueOnce({ rows: [{}] }); // availability check
       query.mockRejectedValueOnce(
         Object.assign(new Error('duplicate'), { code: '23505' }),
       );
@@ -366,6 +444,7 @@ describe('GithubService', () => {
     });
 
     it('maps a missing FK (23503) to NotFoundException with a friendly message', async () => {
+      query.mockResolvedValueOnce({ rows: [{}] }); // availability check
       query.mockRejectedValueOnce(
         Object.assign(new Error('fk violation'), { code: '23503' }),
       );
@@ -377,6 +456,19 @@ describe('GithubService', () => {
           installationId: 'inst-1',
         }),
       ).rejects.toMatchObject({ message: 'Project not found' });
+    });
+  });
+
+  describe('requestSync', () => {
+    it('enqueues a manual sync', async () => {
+      query.mockResolvedValueOnce({ rows: [{ id: 'repo-1' }] });
+      await service.requestSync('project-1');
+      expect(syncAdd).toHaveBeenCalledWith('sync', { repositoryId: 'repo-1', reason: 'manual' }, { jobId: 'sync-repo-1' });
+    });
+
+    it('throws NotFoundException when no repository is connected', async () => {
+      query.mockResolvedValueOnce({ rows: [] });
+      await expect(service.requestSync('project-1')).rejects.toThrow(NotFoundException);
     });
   });
 

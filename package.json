@@ -1,32 +1,39 @@
 {
-  "name": "aetherintel",
+  "name": "pacer",
   "version": "0.1.0",
   "private": true,
   "packageManager": "pnpm@11.20.0",
   "scripts": {
-    "build": "pnpm --filter @aetherintel/shared build && pnpm --filter @aetherintel/api build && pnpm --filter @aetherintel/worker build && pnpm --filter @aetherintel/web build",
-    "typecheck": "pnpm --filter @aetherintel/shared typecheck && pnpm --filter @aetherintel/api typecheck && pnpm --filter @aetherintel/worker typecheck && pnpm --filter @aetherintel/web typecheck",
-    "dev:web": "pnpm --filter @aetherintel/web dev",
-    "dev:api": "pnpm --filter @aetherintel/api dev",
-    "dev:worker": "pnpm --filter @aetherintel/worker dev",
+    "build": "pnpm --filter @pacer/shared build && pnpm --filter @pacer/api build && pnpm --filter @pacer/worker build && pnpm --filter @pacer/web build",
+    "typecheck": "pnpm --filter @pacer/shared build && pnpm --filter @pacer/api typecheck && pnpm --filter @pacer/worker typecheck && pnpm --filter @pacer/web typecheck",
+    "dev:web": "pnpm --filter @pacer/web dev",
+    "dev:api": "pnpm --filter @pacer/api dev",
+    "dev:worker": "pnpm --filter @pacer/worker dev",
     "test": "vitest run",
     "test:unit": "vitest -c vitest.config.ts",
     "test:watch": "vitest --watch",
-    "test:api": "pnpm --filter @aetherintel/api test",
-    "lint": "eslint . --ext .ts,.tsx",
-    "ci": "pnpm run typecheck && pnpm run build && pnpm run test && pnpm run test:api",
+    "test:api": "pnpm --filter @pacer/api test",
+    "test:web": "pnpm --filter @pacer/web test",
+    "lint": "eslint .",
+    "ci": "pnpm run lint && pnpm run typecheck && pnpm run build && pnpm run test && pnpm run test:api && pnpm run test:web",
     "simulate:github": "tsx scripts/simulate-github-activity.ts",
-    "commit": "pnpm exec git-cz"
+    "commit": "pnpm exec git-cz",
+    "db:migrate": "pnpm --filter @pacer/worker migrate"
   },
   "devDependencies": {
-    "@testing-library/jest-dom": "^7.0.0",
-    "@testing-library/react": "^16.3.2",
-    "@vitest/coverage-v8": "^4.1.10",
+    "@eslint/js": "^9.39.5",
+    "@testing-library/jest-dom": "^7.0.1",
+    "@testing-library/react": "^16.3.3",
+    "@vitest/coverage-v8": "^4.1.12",
     "commitizen": "^4.3.2",
     "cz-conventional-changelog": "^3.3.0",
-    "jsdom": "^30.0.1",
-    "supertest": "^7.2.2",
-    "vitest": "^4.1.10"
+    "eslint": "^9.39.5",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "jsdom": "^30.1.3",
+    "supertest": "^7.3.1",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.72.1",
+    "vitest": "^4.1.12"
   },
   "config": {
     "commitizen": {
@@ -35,8 +42,5 @@
   },
   "engines": {
     "node": ">=22"
-  },
-  "dependencies": {
-    "g": "^2.0.1"
   }
 }

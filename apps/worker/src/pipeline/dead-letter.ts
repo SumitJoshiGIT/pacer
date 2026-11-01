@@ -1,6 +1,6 @@
 import { Queue } from "bullmq";
 import type { Redis } from "ioredis";
-import { QUEUE_NAMES } from "@aetherintel/shared";
+import { QUEUE_NAMES } from "@pacer/shared";
 
 export interface DeadLetterEntry {
   job: unknown;
@@ -12,8 +12,8 @@ export interface DeadLetterEntry {
 export class DeadLetterQueue {
   private readonly queue: Queue<DeadLetterEntry>;
 
-  constructor(connection: Redis) {
-    this.queue = new Queue<DeadLetterEntry>(QUEUE_NAMES.ingestionDlq, { connection });
+  constructor(connection: Redis, queueName: string = QUEUE_NAMES.ingestionDlq) {
+    this.queue = new Queue<DeadLetterEntry>(queueName, { connection });
   }
 
   async push(job: unknown, error: unknown): Promise<void> {

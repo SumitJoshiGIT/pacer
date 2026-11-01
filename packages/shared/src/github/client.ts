@@ -1,4 +1,5 @@
 import { getInstallationToken } from "./app-auth.js";
+import { GithubApiError, githubRequest } from "./http.js";
 
 export interface ChangedFile {
   path: string;
@@ -11,7 +12,7 @@ export interface ChangedFile {
   previousPath?: string;
 }
 
-interface GithubFileApiItem {
+export interface GithubFileApiItem {
   filename: string;
   status: ChangedFile["status"];
   additions: number;
@@ -21,7 +22,7 @@ interface GithubFileApiItem {
   previous_filename?: string;
 }
 
-function mapFile(item: GithubFileApiItem): ChangedFile {
+export function mapFile(item: GithubFileApiItem): ChangedFile {
   return {
     path: item.filename,
     status: item.status,
@@ -33,54 +34,9 @@ function mapFile(item: GithubFileApiItem): ChangedFile {
   };
 }
 
-function checkRateLimit(res: Response): void {
-  const remaining = res.headers.get("x-ratelimit-remaining");
-  if (remaining !== null && Number(remaining) < 100) {
-    console.warn("[shared][github] rate limit running low", { remaining });
-  }
-}
-
-async function githubGet(url: string, installationToken: string): Promise<Response> {
-  const res = await fetch(url, {
-    headers: { Authorization: `Bearer ${installationToken}`, Accept: "application/vnd.github+json" }
-  });
-  checkRateLimit(res);
-  if (!res.ok) {
-    throw new Error(`GitHub API request failed: ${res.status} ${url} — ${await res.text()}`);
-  }
-  return res;
-}
-
-// 300/page (compare) or 100/page (PR files) × 3 pages caps a single diff at
-// 900/300 files — generous for a real PR/push, avoids unbounded pagination
-// on a pathological case (e.g. a squash of a huge branch).
+// 100/page × 3 pages caps a PR's diff at 300 files. This only feeds review
+// comment anchors; the current tree comes from repository sync, uncapped.
 const MAX_PAGES = 3;
-
-/** Changed files between two known commits — the push-event case. */
-export async function getPushChangedFiles(
-  installationId: number,
-  owner: string,
-  repo: string,
-  base: string,
-  head: string
-): Promise<ChangedFile[]> {
-  const token = await getInstallationToken(installationId);
-  const files: ChangedFile[] = [];
-  for (let page = 1; page <= MAX_PAGES; page++) {
-    const res = await githubGet(
-      `https://api.github.com/repos/${owner}/${repo}/compare/${base}...${head}?page=${page}&per_page=300`,
-      token
-    );
-    const body = (await res.json()) as { files?: GithubFileApiItem[] };
-    const pageFiles = body.files ?? [];
-    files.push(...pageFiles.map(mapFile));
-    if (pageFiles.length < 300) break;
-    if (page === MAX_PAGES) {
-      console.warn("[shared][github] compare result truncated at page cap", { owner, repo, base, head, page });
-    }
-  }
-  return files;
-}
 
 /**
  * Fetches one blob's raw text content via the Git Blobs API, for transient
@@ -92,13 +48,13 @@ export async function getPushChangedFiles(
  */
 export async function getFileContent(installationId: number, owner: string, repo: string, blobSha: string): Promise<string | null> {
   const token = await getInstallationToken(installationId);
-  const res = await fetch(`https://api.github.com/repos/${owner}/${repo}/git/blobs/${blobSha}`, {
-    headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" }
-  });
-  checkRateLimit(res);
-  if (!res.ok) {
-    if (res.status === 404 || res.status === 422) return null; // e.g. blob too large for this API
-    throw new Error(`GitHub API request failed: ${res.status} blobs/${blobSha} — ${await res.text()}`);
+  let res: Response;
+  try {
+    res = await githubRequest(`https://api.github.com/repos/${owner}/${repo}/git/blobs/${blobSha}`, token);
+  } catch (err) {
+    // e.g. blob too large for this API. Rate limits and outages still throw.
+    if (err instanceof GithubApiError && (err.status === 404 || err.status === 422)) return null;
+    throw err;
   }
   const body = (await res.json()) as { content: string; encoding: string };
   if (body.encoding !== "base64") return null;
@@ -119,7 +75,7 @@ export async function getPullRequestChangedFiles(
   const token = await getInstallationToken(installationId);
   const files: ChangedFile[] = [];
   for (let page = 1; page <= MAX_PAGES; page++) {
-    const res = await githubGet(
+    const res = await githubRequest(
       `https://api.github.com/repos/${owner}/${repo}/pulls/${pullNumber}/files?page=${page}&per_page=100`,
       token
     );

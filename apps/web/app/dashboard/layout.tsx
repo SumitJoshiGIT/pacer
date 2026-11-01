@@ -6,7 +6,7 @@ import { RealtimeSyncProvider } from "@/components/realtime-sync-provider";
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { Separator } from "@/components/ui/separator";
 
-// "Inverted L-shape" per design-strategy.md: the root layout's top bar
+// "Inverted L-shape" per docs/frontend/11-design-strategy.md: the root layout's top bar
 // (logo + UserMenu) plus this persistent sidebar form the authenticated
 // app's chrome; only this subtree gets it, the marketing site (/, /login,
 // /signup) stays plain top-nav-only.

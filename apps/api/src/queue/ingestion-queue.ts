@@ -1,9 +1,9 @@
 import { Queue } from 'bullmq';
-import type { IngestionJob } from '@aetherintel/shared';
+import type { IngestionJob } from '@pacer/shared';
 import { createRedisConnection } from './redis-connection';
 
 // Matches packages/shared/src/queues.ts's QUEUE_NAMES.ingestion — not
-// imported as a runtime value here because @aetherintel/shared's build
+// imported as a runtime value here because @pacer/shared's build
 // output is ESM ("export * from './types.js'"), which apps/api's Jest
 // setup (CJS transform via ts-jest, no ESM support configured) cannot
 // parse when pulled in as a real value import. apps/worker never hits this

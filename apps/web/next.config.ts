@@ -17,6 +17,19 @@ const nextConfig: NextConfig = {
   // instead. Scoped to just /api/v1/auth — every other business route
   // already authenticates via a Bearer JWT (lib/api-client.ts), which isn't
   // cookie-based at all, so there's nothing for those routes to gain here.
+  async headers() {
+    return [
+      {
+        source: "/:path*",
+        headers: [
+          { key: "Content-Security-Policy", value: "frame-ancestors 'none'; base-uri 'self'; object-src 'none'" },
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+          { key: "Strict-Transport-Security", value: "max-age=31536000; includeSubDomains" },
+        ],
+      },
+    ];
+  },
   async rewrites() {
     return [
       {

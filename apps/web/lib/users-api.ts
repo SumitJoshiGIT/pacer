@@ -27,7 +27,6 @@ export interface ListUsersParams {
 
 export interface UpdateUserInput {
   name?: string;
-  email?: string;
   handle?: string;
 }
 

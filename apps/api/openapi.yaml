@@ -51,44 +51,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/HealthResponse'
 
-  /payments/razorpay/orders:
-    post:
-      tags: [Payments]
-      summary: Create a Razorpay order
-      description: Create a Razorpay order for checkout and return the order details required by the client.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/RazorpayCreateOrderRequest'
-      responses:
-        '201':
-          description: Razorpay order created
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RazorpayOrderResponse'
-
-  /payments/razorpay/verify:
-    post:
-      tags: [Payments]
-      summary: Verify a Razorpay payment
-      description: Verify the Razorpay payment signature on the server.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/RazorpayVerifyPaymentRequest'
-      responses:
-        '200':
-          description: Payment verified
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RazorpayVerifyPaymentResponse'
-
   /payments/razorpay/callback:
     post:
       tags: [Payments]
@@ -141,7 +103,7 @@ paths:
     get:
       tags: [Users]
       summary: List users
-      description: With `search`, matches ILIKE against name, email, and handle — handle is the field meant for exact "search by unique id" lookups.
+      description: Searches people who share an org with the caller, by name, email or handle. Anyone else is found only by exact email or handle.
       parameters:
         - $ref: '#/components/parameters/Page'
         - $ref: '#/components/parameters/Limit'
@@ -171,37 +133,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/User'
-    patch:
-      tags: [Users]
-      summary: Update a user by ID
-      parameters:
-        - $ref: '#/components/parameters/UserId'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/UserUpdateRequest'
-      responses:
-        '200':
-          description: User updated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/User'
-    delete:
-      tags: [Users]
-      summary: Delete a user by ID
-      parameters:
-        - $ref: '#/components/parameters/UserId'
-      responses:
-        '200':
-          description: User deleted
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DeletedResponse'
-
   /orgs:
     get:
       tags: [Organizations]

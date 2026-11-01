@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { Pool } from 'pg';
 import { PG_POOL } from '../database/database.module';
 import { throwOnPgWriteError } from '../database/pg-errors';
@@ -31,17 +31,19 @@ function mapReportRow(row: ReportRow): Report {
 export class ReportService {
   constructor(@Inject(PG_POOL) private readonly pool: Pool) {}
 
-  async findAll(orgId?: string): Promise<Report[]> {
-    const result = orgId
-      ? await this.pool.query<ReportRow>(
-          `SELECT * FROM reports WHERE org_id = $1 ORDER BY created_at DESC`,
-          [orgId],
-        )
-      : await this.pool.query<ReportRow>(`SELECT * FROM reports ORDER BY created_at DESC`);
+  async findAll(orgId: string): Promise<Report[]> {
+    const result = await this.pool.query<ReportRow>(`SELECT * FROM reports WHERE org_id = $1 ORDER BY created_at DESC`, [orgId]);
     return result.rows.map(mapReportRow);
   }
 
   async create(dto: CreateReportDto): Promise<Report> {
+    // The route authorizes dto.orgId, so the project has to belong to it.
+    if (dto.projectId) {
+      const project = await this.pool.query(`SELECT 1 FROM projects WHERE id = $1 AND org_id = $2`, [dto.projectId, dto.orgId]);
+      if (project.rows.length === 0) {
+        throw new NotFoundException('Project not found in this organization');
+      }
+    }
     try {
       const result = await this.pool.query<ReportRow>(
         `INSERT INTO reports (org_id, project_id, type, status) VALUES ($1, $2, $3, 'queued') RETURNING *`,

@@ -1,5 +1,6 @@
 "use client";
 
+import { QueryError } from "../query-error";
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Activity } from "lucide-react";
@@ -55,6 +56,10 @@ export function ProjectImpactSection({ projectId }: { projectId: string }) {
         ))}
       </div>
     );
+  }
+
+  if (query.isError) {
+    return <QueryError what="impact" onRetry={() => void query.refetch()} />;
   }
 
   if (!query.data || query.data.entries.length === 0) {

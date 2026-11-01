@@ -3,6 +3,7 @@ import { betterAuth } from 'better-auth';
 import { bearer, jwt, magicLink } from 'better-auth/plugins';
 import { pool } from '../database/pool';
 import { sendMail } from '../utils/mailer';
+import { configuredSocialProviders } from './social-providers';
 
 function slugifyHandle(value: string): string {
   return value
@@ -181,7 +182,7 @@ export const auth = betterAuth({
     // inheriting their later OAuth session once linked). trustedProviders
     // satisfies the *provider*-verified-email half of that check; the
     // *local* half (requireLocalEmailVerified, on by default) is left in
-    // place deliberately — see the "known gap" note in authentication.md.
+    // place deliberately — see the "known gap" note in docs/architecture/05-authentication.md.
     accountLinking: {
       enabled: true,
       trustedProviders: ['google', 'github'],
@@ -203,15 +204,9 @@ export const auth = betterAuth({
   emailAndPassword: {
     enabled: true,
     minPasswordLength: 8,
-    // TEMPORARILY disabled (was `true`) so email+password test users (see
-    // make-users.sql / users.json) can sign in without clicking a real
-    // verification link first — two of them (sophia.nguyen@, ethan.kim@)
-    // are deliberately seeded with email_verified: false. Re-enable before
-    // this relies on real user signups again: with this off, a brand-new
-    // password account can sign in immediately with an unverified email,
-    // reopening the account_not_linked gap this flag was added to close
-    // (see authentication.md and the comment this replaced).
-    requireEmailVerification: false,
+    // A password account must prove it owns the address, or anyone could
+    // pre-register a victim's email ahead of their OAuth sign-in.
+    requireEmailVerification: true,
   },
   emailVerification: {
     sendVerificationEmail: async ({ user, url }) => {
@@ -229,16 +224,7 @@ export const auth = betterAuth({
     // magic link's own one-click-and-you're-in shape.
     autoSignInAfterVerification: true,
   },
-  socialProviders: {
-    google: {
-      clientId: process.env.GOOGLE_CLIENT_ID!,
-      clientSecret: process.env.GOOGLE_SECRET!,
-    },
-    github: {
-      clientId: process.env.GITHUB_CLIENT_ID!,
-      clientSecret: process.env.GITHUB_SECRET!,
-    },
-  },
+  socialProviders: configuredSocialProviders(),
   plugins: [
     // Issues signed, stateless JWTs + a JWKS endpoint — matches openapi.yaml's
     // securitySchemes.bearerAuth.bearerFormat: JWT. JwtAuthGuard verifies

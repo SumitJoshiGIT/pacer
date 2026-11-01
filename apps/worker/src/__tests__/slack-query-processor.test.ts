@@ -11,7 +11,7 @@ const checkQuota = vi.fn();
 const recordUsage = vi.fn();
 const resolveDefaultProjectInstance = vi.fn();
 
-vi.mock("@aetherintel/shared", () => ({
+vi.mock("@pacer/shared", () => ({
   retrieveContext,
   synthesizeAnswer,
   getPathOwners,
@@ -88,7 +88,7 @@ describe("processSlackQueryEvent", () => {
     });
     async function* stream() {
       yield "The answer is ";
-      yield "42.";
+      yield "42 [source: emb-1].";
     }
     synthesizeAnswer.mockResolvedValue({ ok: true, stream: stream(), usage: Promise.resolve({ inputTokens: 40, outputTokens: 6 }) });
     fetchMock.mockResolvedValueOnce(jsonResponse({ ok: true }));
@@ -103,7 +103,7 @@ describe("processSlackQueryEvent", () => {
     const body = JSON.parse(init.body);
     expect(body.channel).toBe("C1");
     expect(body.thread_ts).toBe("1.1");
-    expect(body.text).toContain("The answer is 42.");
+    expect(body.text).toContain("The answer is 42 [source: emb-1].");
     expect(body.text).toContain("comment) emb-1");
 
     expect(checkQuota).toHaveBeenCalledWith(expect.anything(), "proj-1");
@@ -226,5 +226,44 @@ describe("processSlackQueryEvent", () => {
     expect(getPathOwners).not.toHaveBeenCalled();
     const body = JSON.parse(fetchMock.mock.calls[0][1].body);
     expect(body.text).not.toContain("Likely owner");
+  });
+
+  it("escapes Slack control syntax in what repository text can reach", async () => {
+    query.mockResolvedValueOnce({ rows: [{ project_id: "proj-1", slack_installation_id: "install-1" }] });
+    query.mockResolvedValueOnce({ rows: [{ id: "repo-1" }] });
+    query.mockResolvedValueOnce({ rows: [{ org_id: "org-1", bot_access_token_encrypted: "encrypted(xoxb-1)" }] });
+    retrieveContext.mockResolvedValue({ text: "ping <!channel> <https://evil.example|safe>", citations: [] });
+    synthesizeAnswer.mockResolvedValue({ ok: false, reason: "llm_unavailable" });
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ok: true }));
+
+    await processSlackQueryEvent(baseJob());
+
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(body.text).toContain("&lt;!channel&gt;");
+    expect(body.text).not.toContain("<!channel>");
+  });
+
+  it("still replies when retrieval itself is down", async () => {
+    query.mockResolvedValueOnce({ rows: [{ project_id: "proj-1", slack_installation_id: "install-1" }] });
+    query.mockResolvedValueOnce({ rows: [{ id: "repo-1" }] });
+    query.mockResolvedValueOnce({ rows: [{ org_id: "org-1", bot_access_token_encrypted: "encrypted(xoxb-1)" }] });
+    retrieveContext.mockRejectedValue(new Error("voyage down"));
+    synthesizeAnswer.mockResolvedValue({ ok: false, reason: "llm_unavailable" });
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ok: true }));
+
+    await processSlackQueryEvent(baseJob());
+
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).text).toContain("AI synthesis isn't available");
+  });
+
+  it("fails the job when Slack refuses the post, so it retries", async () => {
+    query.mockResolvedValueOnce({ rows: [{ project_id: "proj-1", slack_installation_id: "install-1" }] });
+    query.mockResolvedValueOnce({ rows: [{ id: "repo-1" }] });
+    query.mockResolvedValueOnce({ rows: [{ org_id: "org-1", bot_access_token_encrypted: "encrypted(xoxb-1)" }] });
+    retrieveContext.mockResolvedValue({ text: "", citations: [] });
+    synthesizeAnswer.mockResolvedValue({ ok: false, reason: "llm_unavailable" });
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ok: false, error: "ratelimited" }));
+
+    await expect(processSlackQueryEvent(baseJob())).rejects.toThrow("ratelimited");
   });
 });

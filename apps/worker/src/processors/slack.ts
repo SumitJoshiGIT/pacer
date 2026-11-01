@@ -1,4 +1,4 @@
-import type { IngestionJob } from "@aetherintel/shared";
+import type { IngestionJob } from "@pacer/shared";
 import { NotImplementedError } from "../lib/errors.js";
 import { EmbeddingPipeline, computeEmbeddingId } from "../pipeline/embeddings.js";
 

@@ -93,7 +93,7 @@ describe('RetrievalController', () => {
     expect(writes).toEqual([
       `event: token\ndata: ${JSON.stringify({ text: 'Hello' })}\n\n`,
       `event: token\ndata: ${JSON.stringify({ text: ' world' })}\n\n`,
-      `event: done\ndata: ${JSON.stringify({ citations: [{ id: 'emb-1', sourceType: 'pr' }] })}\n\n`
+      `event: done\ndata: ${JSON.stringify({ citations: [] })}\n\n`
     ]);
     expect(res.end).toHaveBeenCalledTimes(1);
   });

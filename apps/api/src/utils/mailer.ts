@@ -26,31 +26,40 @@ function buildTransport() {
 }
 
 /**
- * Falls back to logging the email to the console — both when MAILER_HOST
- * isn't configured at all, and when an actual send attempt fails (bad
- * credentials, provider outage, etc.) — so magic-link/verification flows
- * stay testable locally even with a dead or unconfigured SMTP account.
  * Never throws: a broken mailer must not turn into a 500 on every sign-in
- * attempt through Better Auth's sendMagicLink hook.
+ * through Better Auth's sendMagicLink hook. Outside production the email is
+ * logged instead, so magic-link flows stay testable with no SMTP account. In
+ * production it never is, because these bodies carry live sign-in links.
  */
 export async function sendMail({ to, subject, html }: SendMailInput): Promise<void> {
   const transport = buildTransport();
 
   if (!transport) {
-    console.warn(`[mailer] MAILER_HOST not set — logging email instead of sending.\nTo: ${to}\nSubject: ${subject}\n${html}`);
+    logFallback('MAILER_HOST not set', { to, subject, html });
     return;
   }
 
   try {
     await transport.sendMail({
-      from: process.env.MAILER_FROM ?? 'Pacer <no-reply@aether.dev>',
+      from: process.env.MAILER_FROM ?? 'Pacer <no-reply@pacer.invalid>',
       to,
       subject,
       html,
     });
   } catch (error) {
-    console.error(
-      `[mailer] send failed (${error instanceof Error ? error.message : error}) — logging email instead.\nTo: ${to}\nSubject: ${subject}\n${html}`,
-    );
+    logFallback(`send failed: ${error instanceof Error ? error.message : error}`, { to, subject, html });
   }
+}
+
+function logFallback(reason: string, { to, subject, html }: SendMailInput): void {
+  if (process.env.NODE_ENV === 'production') {
+    console.error(`[mailer] email not delivered (${reason}). Subject: ${subject}`);
+    return;
+  }
+  console.warn(`[mailer] ${reason}; logging email instead.\nTo: ${to}\nSubject: ${subject}\n${html}`);
+}
+
+/** For anything user-controlled placed in an email's HTML body. */
+export function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
 }

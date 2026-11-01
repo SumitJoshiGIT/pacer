@@ -1,4 +1,4 @@
-import { ExecutionContext, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ExecutionContext, ForbiddenException, NotFoundException } from '@nestjs/common';
 
 // Same fix as org-roles.guard.spec.ts: permissions.guard.ts imports
 // requireUserId from jwt-auth.guard.ts, which imports
@@ -11,11 +11,12 @@ jest.mock('../../auth/better-auth.instance', () => ({
 import { PermissionsGuard } from './permissions.guard';
 import { REQUIRE_PERMISSION_KEY, REQUIRE_PERMISSION_SOURCE_KEY, type PermissionSource } from './permissions.decorator';
 
-function buildContext(params: Record<string, string>, body?: unknown): ExecutionContext {
-  const request = { params, body, user: { sub: 'caller-1' } };
+function buildContext(params: Record<string, string>, body?: unknown, query: Record<string, unknown> = {}): ExecutionContext {
+  const request = { params, body, query, user: { sub: 'caller-1' } };
   return {
     switchToHttp: () => ({ getRequest: () => request }),
     getHandler: () => ({}),
+    getClass: () => ({}),
   } as unknown as ExecutionContext;
 }
 
@@ -29,7 +30,7 @@ describe('PermissionsGuard', () => {
     query.mockReset();
     getEffectivePermissions.mockReset();
     reflectorGet = jest.fn();
-    const reflector = { get: reflectorGet } as unknown as { get: typeof reflectorGet };
+    const reflector = { getAllAndOverride: reflectorGet } as unknown as { getAllAndOverride: typeof reflectorGet };
     const roleService = { getEffectivePermissions } as unknown as { getEffectivePermissions: typeof getEffectivePermissions };
     guard = new PermissionsGuard(reflector as never, { query } as never, roleService as never);
   });
@@ -46,6 +47,47 @@ describe('PermissionsGuard', () => {
     mockMetadata(undefined);
     await expect(guard.canActivate(buildContext({ orgId: 'org-1' }))).resolves.toBe(true);
     expect(getEffectivePermissions).not.toHaveBeenCalled();
+  });
+
+  it('reads class-level metadata too, handler first', async () => {
+    mockMetadata('project:read', 'project');
+    query.mockResolvedValueOnce({ rows: [{ org_id: 'org-1' }] });
+    getEffectivePermissions.mockResolvedValueOnce(new Set());
+    const context = buildContext({ projectId: 'p-1' });
+
+    await expect(guard.canActivate(context)).rejects.toThrow(ForbiddenException);
+
+    expect(reflectorGet.mock.calls[0][1]).toHaveLength(2);
+  });
+
+  describe("source: 'query'", () => {
+    it('authorizes against the orgId in the query string', async () => {
+      mockMetadata('org:read', 'query');
+      getEffectivePermissions.mockResolvedValueOnce(new Set(['org:read']));
+      await expect(guard.canActivate(buildContext({}, undefined, { orgId: 'org-1' }))).resolves.toBe(true);
+      expect(getEffectivePermissions).toHaveBeenCalledWith('caller-1', { orgId: 'org-1', projectId: undefined });
+    });
+
+    it('rejects a missing orgId rather than reading every org', async () => {
+      mockMetadata('org:read', 'query');
+      await expect(guard.canActivate(buildContext({}))).rejects.toThrow(BadRequestException);
+    });
+  });
+
+  describe("source: 'task'", () => {
+    it("resolves through the task's project", async () => {
+      mockMetadata('project:read', 'task');
+      query.mockResolvedValueOnce({ rows: [{ org_id: 'org-1', project_id: 'p-1' }] });
+      getEffectivePermissions.mockResolvedValueOnce(new Set(['project:read']));
+      await expect(guard.canActivate(buildContext({ taskId: 't-1' }))).resolves.toBe(true);
+      expect(getEffectivePermissions).toHaveBeenCalledWith('caller-1', { orgId: 'org-1', projectId: 'p-1' });
+    });
+
+    it('404s for an unknown task', async () => {
+      mockMetadata('project:read', 'task');
+      query.mockResolvedValueOnce({ rows: [] });
+      await expect(guard.canActivate(buildContext({ taskId: 't-1' }))).rejects.toThrow(NotFoundException);
+    });
   });
 
   describe("source: 'org' (default)", () => {

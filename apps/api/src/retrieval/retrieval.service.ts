@@ -69,12 +69,14 @@ export class RetrievalService {
     userId: string,
     instanceId?: string
   ): Promise<SynthesizeOutcome> {
-    const quota = await this.billing.checkQuota(this.pool, projectId);
+    // Resolved first: this rejects an instance the caller can't use, and only
+    // a real instance of theirs may skip the platform quota.
+    const config = await this.llmConfigService.resolveForProject(projectId, userId, instanceId);
+    const quota = await this.billing.checkQuota(this.pool, projectId, config !== undefined);
     if (!quota.allowed) {
       throw new PaymentRequiredException(quota.reason);
     }
 
-    const config = await this.llmConfigService.resolveForProject(projectId, userId, instanceId);
     const result = await this.shared.synthesizeAnswer({ question, context: context.text }, config);
 
     if (!result.ok) {

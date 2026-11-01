@@ -1,7 +1,6 @@
 import {
   Body,
   Controller,
-  Delete,
   Get,
   Param,
   Patch,
@@ -31,22 +30,12 @@ export class UserController {
   }
 
   @Get()
-  findAll(@Query() query: FindUsersQueryDto) {
-    return this.userService.findAll(query);
+  findAll(@Query() query: FindUsersQueryDto, @Req() req: AuthenticatedRequest) {
+    return this.userService.findAll(query, requireUserId(req));
   }
 
   @Get(':userId')
-  findOne(@Param('userId') userId: string) {
-    return this.userService.findOne(userId);
-  }
-
-  @Patch(':userId')
-  update(@Param('userId') userId: string, @Body() dto: UpdateUserDto) {
-    return this.userService.update(userId, dto);
-  }
-
-  @Delete(':userId')
-  remove(@Param('userId') userId: string) {
-    return this.userService.remove(userId);
+  findOne(@Param('userId') userId: string, @Req() req: AuthenticatedRequest) {
+    return this.userService.findVisible(userId, requireUserId(req));
   }
 }

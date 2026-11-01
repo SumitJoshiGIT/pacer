@@ -18,6 +18,12 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push, refresh }),
 }));
 
+const { clear } = vi.hoisted(() => ({ clear: vi.fn() }));
+vi.mock("@tanstack/react-query", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useQueryClient: () => ({ clear })
+}));
+
 import { UserMenu } from "./user-menu";
 
 describe("UserMenu", () => {
@@ -58,6 +64,7 @@ describe("UserMenu", () => {
     await user.click(await screen.findByText("Sign out"));
 
     expect(signOut).toHaveBeenCalled();
+    expect(clear).toHaveBeenCalled();
     expect(clearCachedToken).toHaveBeenCalled();
     expect(push).toHaveBeenCalledWith("/");
     expect(refresh).toHaveBeenCalled();

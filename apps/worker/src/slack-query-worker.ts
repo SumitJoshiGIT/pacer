@@ -1,7 +1,8 @@
 import { Worker } from "bullmq";
 import { Redis } from "ioredis";
-import { QUEUE_NAMES, type SlackQueryJob } from "@aetherintel/shared";
+import { QUEUE_NAMES, type SlackQueryJob } from "@pacer/shared";
 import { processSlackQueryEvent } from "./processors/slack-query.js";
+import { DeadLetterQueue } from "./pipeline/dead-letter.js";
 import { PostgresIdempotencyStore } from "./pipeline/idempotency.js";
 import { pool } from "./pipeline/pool.js";
 import type { WorkerConfig } from "./config.js";
@@ -37,8 +38,14 @@ export function createSlackQueryWorker(config: WorkerConfig): Worker<SlackQueryJ
     { connection, concurrency: config.concurrency }
   );
 
+  const deadLetter = new DeadLetterQueue(connection, QUEUE_NAMES.slackQueryDlq);
+
   worker.on("failed", (job, error) => {
     console.error("[worker][slack] job failed", { id: job?.id, error });
+    if (!job || job.attemptsMade < (job.opts.attempts ?? 1)) return;
+    void deadLetter.push(job.data, error).catch((dlqError) => {
+      console.error("[worker][slack] failed to write to dead-letter queue", { id: job.id, dlqError });
+    });
   });
 
   return worker;

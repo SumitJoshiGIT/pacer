@@ -52,6 +52,25 @@ async function signAppJwt(): Promise<string> {
     .sign(privateKey);
 }
 
+export interface AppInstallationInfo {
+  createdAt: string;
+  accountLogin: string | null;
+}
+
+/** What GitHub says about an installation, or null if it doesn't exist. */
+export async function getAppInstallation(installationId: string): Promise<AppInstallationInfo | null> {
+  const jwt = await signAppJwt();
+  const res = await fetch(`https://api.github.com/app/installations/${encodeURIComponent(installationId)}`, {
+    headers: { Authorization: `Bearer ${jwt}`, Accept: "application/vnd.github+json" }
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    throw new Error(`GitHub installation lookup failed: ${res.status} ${await res.text()}`);
+  }
+  const body = (await res.json()) as { created_at: string; account?: { login?: string } | null };
+  return { createdAt: body.created_at, accountLogin: body.account?.login ?? null };
+}
+
 /**
  * Exchanges the App's JWT for a short-lived installation access token,
  * caching per installationId and refetching once fewer than 5 minutes

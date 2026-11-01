@@ -7,8 +7,7 @@ import {
   type SynthesizeAnswerResult,
   type GenerateDocsSynthesisInput,
   type GenerateDocsSynthesisResult,
-  type TokenUsage
-} from "./shared.js";
+  type TokenUsage, buildAnswerPrompt, buildDocsPrompt } from "./shared.js";
 import type { ProviderConfig } from "./provider.js";
 
 // Lazy, not module-load-time — same reasoning as voyage-client.ts's
@@ -43,7 +42,7 @@ async function getClaudeClient(config?: ProviderConfig): Promise<Anthropic> {
 
 // Haiku, not Sonnet — cost-conscious default for the frequent, latency-
 // sensitive Q&A path even when Claude is the selected provider (see
-// llm-integration.md §2's provider-comparison table). Still env-overridable
+// docs/architecture/09-vector-search-and-llm.md §2's provider-comparison table). Still env-overridable
 // per-provider, independent of which provider RETRIEVAL_PROVIDER selects.
 // A BYOM config's own model override takes priority over both.
 function getRetrievalModel(config?: ProviderConfig): string {
@@ -91,7 +90,7 @@ async function* textDeltasFrom(stream: MessageStreamLike, resolveUsage: (usage: 
 
 /**
  * Bot Q&A synthesis (FR-4.1, POST /query) — streamed, low effort, cached
- * system prompt, per llm-integration.md §2's NFR-1.2 latency budget.
+ * system prompt, per docs/architecture/09-vector-search-and-llm.md §2's NFR-1.2 latency budget.
  *
  * KNOWN LIMITATION (boilerplate scope, not production-hardened): the
  * try/catch here only covers stream *construction*. `messages.stream()`
@@ -115,7 +114,7 @@ export async function synthesizeAnswer(input: SynthesizeAnswerInput, config?: Pr
         {
           type: "text",
           text: input.citationInstructions ?? DEFAULT_CITATION_INSTRUCTIONS,
-          // Stable across every /query call — see llm-integration.md §2 on
+          // Stable across every /query call — see docs/architecture/09-vector-search-and-llm.md §2 on
           // why this is the one part of a RAG prompt worth caching. No
           // equivalent is implemented in the other provider clients this
           // pass (Gemini/OpenAI/DeepSeek's caching mechanisms differ enough
@@ -123,7 +122,7 @@ export async function synthesizeAnswer(input: SynthesizeAnswerInput, config?: Pr
           cache_control: { type: "ephemeral" }
         }
       ],
-      messages: [{ role: "user", content: `${input.context}\n\nQuestion: ${input.question}` }]
+      messages: [{ role: "user", content: buildAnswerPrompt(input) }]
     });
     return textDeltasFrom(stream, resolveUsage);
   }, isClaudeError);
@@ -137,7 +136,7 @@ export async function synthesizeAnswer(input: SynthesizeAnswerInput, config?: Pr
 /**
  * FR-3.4 docs generation — non-streaming, high effort, no latency budget
  * (async worker job, human-reviewed before indexing). See
- * llm-integration.md §4 for the flow and the open tree_nodes review-status
+ * docs/architecture/09-vector-search-and-llm.md §4 for the flow and the open tree_nodes review-status
  * schema gap this feeds into.
  */
 export async function generateDocsSynthesis(input: GenerateDocsSynthesisInput, config?: ProviderConfig): Promise<GenerateDocsSynthesisResult> {
@@ -147,7 +146,7 @@ export async function generateDocsSynthesis(input: GenerateDocsSynthesisInput, c
       model: getDocsGenerationModel(config),
       max_tokens: 4096,
       output_config: { effort: "high" },
-      messages: [{ role: "user", content: `${input.prompt}\n\nContext:\n${input.context}` }]
+      messages: [{ role: "user", content: buildDocsPrompt(input) }]
     });
 
     const textBlock = response.content.find((block) => block.type === "text");

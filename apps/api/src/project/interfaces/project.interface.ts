@@ -37,7 +37,7 @@ export interface ProjectTeam {
 // One row per (user, team) — project_teams resolved down to the individual
 // people who inherit each grant via team_members. A person on two granted
 // teams appears twice, with each team's role: not something to silently
-// collapse (see docs/architecture/access-and-inheritance.md). This is what
+// collapse (see docs/architecture/06-access-and-inheritance.md). This is what
 // ProjectTeam above deliberately doesn't do on its own (it's grant-level,
 // team_id + role, not people) — see ProjectService.listTeamGrantedMembers.
 export interface ProjectTeamMember {

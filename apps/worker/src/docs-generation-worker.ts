@@ -1,6 +1,6 @@
 import { Worker } from "bullmq";
 import { Redis } from "ioredis";
-import { QUEUE_NAMES } from "@aetherintel/shared";
+import { QUEUE_NAMES } from "@pacer/shared";
 import { processDocsGenerationJob, type DocsGenerationJob } from "./processors/docs-generation.js";
 import type { WorkerConfig } from "./config.js";
 

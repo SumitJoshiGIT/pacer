@@ -1,6 +1,6 @@
 import { Worker } from "bullmq";
 import { Redis } from "ioredis";
-import { QUEUE_NAMES, type IngestionJob } from "@aetherintel/shared";
+import { QUEUE_NAMES, type IngestionJob } from "@pacer/shared";
 import { processGithubEvent } from "./processors/github.js";
 import { processSlackEvent } from "./processors/slack.js";
 import { PostgresIdempotencyStore } from "./pipeline/idempotency.js";
@@ -63,6 +63,9 @@ export function createIngestionWorker(config: WorkerConfig): Worker<IngestionJob
 
     void deadLetter.push(job.data, error).catch((dlqError) => {
       console.error("[worker] failed to write to dead-letter queue", { deliveryId: job.data?.deliveryId, dlqError });
+    });
+    void idempotency.markFailed(job.data.deliveryId).catch((dbError) => {
+      console.error("[worker] failed to record failed delivery", { deliveryId: job.data?.deliveryId, dbError });
     });
   });
 

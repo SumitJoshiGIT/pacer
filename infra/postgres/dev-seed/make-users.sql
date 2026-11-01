@@ -1,4 +1,4 @@
--- Generated from users.json — creates the 7 fake identities as real rows in
+-- Generated from dev-seed/users.json — creates the 7 fake identities as real rows in
 -- `users`, plus a matching `accounts` row for each so they can log in with
 -- email + password through Better Auth's normal /sign-in/email flow.
 --

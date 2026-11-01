@@ -23,11 +23,12 @@ export function ConnectedAccountsSection() {
     await authClient.linkSocial({ provider, callbackURL: `${window.location.origin}/dashboard/settings` });
   }
 
-  async function handleDisconnect(providerId: string) {
+  // accountId here is Better Auth's own row id, not the provider's account id.
+  async function handleDisconnect(providerId: string, accountRowId: string) {
     setPending(providerId);
     setError(null);
 
-    const { error: unlinkError } = await authClient.unlinkAccount({ providerId });
+    const { error: unlinkError } = await authClient.unlinkAccount({ accountId: accountRowId });
 
     setPending(null);
     if (unlinkError) {
@@ -77,7 +78,7 @@ export function ConnectedAccountsSection() {
                   variant="ghost"
                   size="sm"
                   disabled={!canDisconnect || pending === id}
-                  onClick={() => handleDisconnect(id)}
+                  onClick={() => handleDisconnect(id, linked.id)}
                 >
                   {pending === id ? "Disconnecting..." : "Disconnect"}
                 </Button>

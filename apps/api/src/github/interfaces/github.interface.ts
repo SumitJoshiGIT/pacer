@@ -12,6 +12,10 @@ export interface Repository {
   installationId: string;
   state: RepositoryState;
   headSha?: string;
+  defaultBranch?: string;
+  lastSyncedAt?: string;
+  historyCompletedAt?: string;
+  syncError?: string;
   createdAt?: string;
   updatedAt?: string;
 }

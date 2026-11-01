@@ -7,8 +7,7 @@ import {
   type SynthesizeAnswerResult,
   type GenerateDocsSynthesisInput,
   type GenerateDocsSynthesisResult,
-  type TokenUsage
-} from "./shared.js";
+  type TokenUsage, buildAnswerPrompt, buildDocsPrompt } from "./shared.js";
 import type { ProviderConfig } from "./provider.js";
 
 // The subset of GenerateContentResponse's usageMetadata this file reads —
@@ -104,7 +103,7 @@ export async function synthesizeAnswer(input: SynthesizeAnswerInput, config?: Pr
     const gemini = await getGeminiClient(config);
     const stream = await gemini.models.generateContentStream({
       model: getRetrievalModel(config),
-      contents: `${input.context}\n\nQuestion: ${input.question}`,
+      contents: buildAnswerPrompt(input),
       config: {
         systemInstruction: input.citationInstructions ?? DEFAULT_CITATION_INSTRUCTIONS,
         maxOutputTokens: 1024
@@ -124,7 +123,7 @@ export async function generateDocsSynthesis(input: GenerateDocsSynthesisInput, c
     const gemini = await getGeminiClient(config);
     const response = await gemini.models.generateContent({
       model: getDocsGenerationModel(config),
-      contents: `${input.prompt}\n\nContext:\n${input.context}`,
+      contents: buildDocsPrompt(input),
       config: { maxOutputTokens: 4096 }
     });
 

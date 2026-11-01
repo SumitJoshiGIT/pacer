@@ -11,8 +11,8 @@ describe("GraphStore", () => {
 
       expect(result).toEqual({ commitTreeId: "tree-1" });
       expect(query.mock.calls[0][0]).toContain("INSERT INTO commit_trees");
-      expect(query.mock.calls[0][0]).toContain("ON CONFLICT (repository_id, commit_sha)");
-      expect(query.mock.calls[0][1]).toEqual(["repo-1", "sha-1", "sha-0", null, null, null]);
+      expect(query.mock.calls[0][0]).toContain("ON CONFLICT (repository_id, commit_sha, kind)");
+      expect(query.mock.calls[0][1]).toEqual(["repo-1", "sha-1", "sha-0", null, null, null, "commit"]);
     });
 
     it("passes author name/email through when provided", async () => {
@@ -27,7 +27,7 @@ describe("GraphStore", () => {
         authorEmail: "ada@example.com"
       });
 
-      expect(query.mock.calls[0][1]).toEqual(["repo-1", "sha-1", null, null, "Ada Lovelace", "ada@example.com"]);
+      expect(query.mock.calls[0][1]).toEqual(["repo-1", "sha-1", null, null, "Ada Lovelace", "ada@example.com", "commit"]);
     });
   });
 
@@ -90,45 +90,6 @@ describe("GraphStore", () => {
     });
   });
 
-  describe("upsertDependencyEdges", () => {
-    it("no-ops on an empty array without touching the pool", async () => {
-      const query = vi.fn();
-      const store = new GraphStore({ query } as never);
-
-      await store.upsertDependencyEdges([]);
-
-      expect(query).not.toHaveBeenCalled();
-    });
-
-    it("bulk-inserts edges with ON CONFLICT DO NOTHING for redelivery safety", async () => {
-      const query = vi.fn().mockResolvedValue({});
-      const store = new GraphStore({ query } as never);
-
-      await store.upsertDependencyEdges([
-        { fromNodeId: "node-a", toNodeId: "node-b", edgeType: "imports" },
-        { fromNodeId: "node-a", toNodeId: "node-c", edgeType: "imports" }
-      ]);
-
-      expect(query.mock.calls[0][0]).toContain("INSERT INTO dependency_edges");
-      expect(query.mock.calls[0][0]).toContain("ON CONFLICT (from_node_id, to_node_id, edge_type) DO NOTHING");
-      expect(query.mock.calls[0][1]).toEqual([
-        ["node-a", "node-a"],
-        ["node-b", "node-c"],
-        ["imports", "imports"],
-        [null, null]
-      ]);
-    });
-
-    it("passes each edge's label through, defaulting to null when absent", async () => {
-      const query = vi.fn().mockResolvedValue({});
-      const store = new GraphStore({ query } as never);
-
-      await store.upsertDependencyEdges([{ fromNodeId: "node-a", toNodeId: "node-b", edgeType: "uses", label: "helper" }]);
-
-      expect(query.mock.calls[0][1]).toEqual([["node-a"], ["node-b"], ["uses"], ["helper"]]);
-    });
-  });
-
   describe("findTreeNodeId", () => {
     it("returns the matching tree_node id for a repository/commit/path", async () => {
       const query = vi.fn().mockResolvedValue({ rows: [{ id: "node-1" }] });
@@ -157,28 +118,8 @@ describe("GraphStore", () => {
     });
   });
 
-  describe("findSymbolNodeId", () => {
-    it("returns the matching symbol node id for a repository/commit/path/symbolName", async () => {
-      const query = vi.fn().mockResolvedValue({ rows: [{ id: "symbol-1" }] });
-      const store = new GraphStore({ query } as never);
-
-      const result = await store.findSymbolNodeId("repo-1", "sha-1", "src/a.ts", "consumer");
-
-      expect(result).toBe("symbol-1");
-      expect(query.mock.calls[0][1]).toEqual(["repo-1", "sha-1", "src/a.ts", "consumer"]);
-      expect(query.mock.calls[0][0]).toContain("tn.node_type = 'symbol'");
-    });
-
-    it("returns null instead of throwing when nothing matches", async () => {
-      const query = vi.fn().mockResolvedValue({ rows: [] });
-      const store = new GraphStore({ query } as never);
-
-      expect(await store.findSymbolNodeId("repo-1", "sha-1", "src/a.ts", "gone")).toBeNull();
-    });
-  });
-
   describe("insertDiscussion", () => {
-    it("inserts with ON CONFLICT (source, external_id) DO NOTHING for redelivery safety", async () => {
+    it("upserts on (source, external_id) so redelivery is safe and a backfill can refresh the id", async () => {
       const query = vi.fn().mockResolvedValue({});
       const store = new GraphStore({ query } as never);
 
@@ -193,7 +134,7 @@ describe("GraphStore", () => {
       });
 
       expect(query.mock.calls[0][0]).toContain("INSERT INTO tree_node_discussions");
-      expect(query.mock.calls[0][0]).toContain("ON CONFLICT (source, external_id) DO NOTHING");
+      expect(query.mock.calls[0][0]).toContain("ON CONFLICT (source, external_id) DO UPDATE");
       expect(query.mock.calls[0][1]).toEqual(["node-1", "review_comment", "12345", 10, 12, "octocat", null, "embed-1"]);
     });
 

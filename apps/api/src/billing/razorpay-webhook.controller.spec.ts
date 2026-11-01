@@ -22,14 +22,14 @@ describe('RazorpayWebhookController', () => {
 
   it('throws BadRequestException when the raw body is missing', async () => {
     const req = { body: {} } as unknown as Request;
-    await expect(controller.callback(req, 'sig')).rejects.toThrow('Missing request body');
+    await expect(controller.callback(req, 'sig', undefined)).rejects.toThrow('Missing request body');
   });
 
   it('throws UnauthorizedException on an invalid signature', async () => {
     verifyWebhookSignature.mockReturnValue(false);
     const req = makeRequest({ event: 'payment.captured' });
 
-    await expect(controller.callback(req, 'bad-sig')).rejects.toThrow('Invalid webhook signature');
+    await expect(controller.callback(req, 'bad-sig', undefined)).rejects.toThrow('Invalid webhook signature');
     expect(handleWebhookEvent).not.toHaveBeenCalled();
   });
 
@@ -37,9 +37,9 @@ describe('RazorpayWebhookController', () => {
     verifyWebhookSignature.mockReturnValue(true);
     const req = makeRequest({ event: 'payment.captured' });
 
-    const result = await controller.callback(req, 'good-sig');
+    const result = await controller.callback(req, 'good-sig', 'evt-1');
 
-    expect(handleWebhookEvent).toHaveBeenCalledWith({ event: 'payment.captured' });
+    expect(handleWebhookEvent).toHaveBeenCalledWith({ event: 'payment.captured' }, 'evt-1');
     expect(result).toEqual({ received: true });
   });
 });

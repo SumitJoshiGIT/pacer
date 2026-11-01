@@ -6,6 +6,8 @@ import { RoleService } from '../role/role.service';
 import { SHARED_CRYPTO } from '../common/shared-crypto.provider';
 import { SHARED_LLM_CATALOG } from './shared-llm-catalog.provider';
 
+const assertSafeBaseUrl = jest.fn();
+
 const SUPPORTED_PROVIDERS = [
   { id: 'claude', label: 'Claude (Anthropic)', requiresApiKey: true, requiresBaseUrl: false },
   { id: 'gemini', label: 'Gemini (Google)', requiresApiKey: true, requiresBaseUrl: false },
@@ -44,7 +46,7 @@ describe('LlmConfigService', () => {
         LlmConfigService,
         { provide: PG_POOL, useValue: { query, connect } },
         { provide: SHARED_CRYPTO, useValue: { encrypt, decrypt } },
-        { provide: SHARED_LLM_CATALOG, useValue: { supportedProviders: SUPPORTED_PROVIDERS } },
+        { provide: SHARED_LLM_CATALOG, useValue: { supportedProviders: SUPPORTED_PROVIDERS, assertSafeBaseUrl: async (url: string) => assertSafeBaseUrl(url) } },
         { provide: RoleService, useValue: { getEffectiveRoleIds } }
       ]
     }).compile();
@@ -96,6 +98,25 @@ describe('LlmConfigService', () => {
 
       expect(encrypt).not.toHaveBeenCalled();
       expect(result.hasApiKey).toBe(false);
+    });
+  });
+
+  describe('base URL safety', () => {
+    it('refuses an internal address on create, with the reason', async () => {
+      assertSafeBaseUrl.mockRejectedValueOnce(new Error('Base URL must point to a public address'));
+      await expect(service.create('org-1', { label: 'x', provider: 'ollama', baseUrl: 'https://169.254.169.254' } as never)).rejects.toThrow('public address');
+      expect(query).not.toHaveBeenCalled();
+    });
+
+    it('refuses to repoint a stored key at a new URL unless the key is re-entered', async () => {
+      query.mockResolvedValueOnce({ rows: [{ ...instanceRow, provider: 'ollama', api_key_encrypted: 'enc', base_url: 'https://a.example.com' }] });
+      await expect(service.update('org-1', 'inst-1', { baseUrl: 'https://evil.example.com' })).rejects.toThrow('Re-enter the API key');
+    });
+
+    it('allows the URL change when the key comes with it', async () => {
+      const row = { ...instanceRow, provider: 'ollama', api_key_encrypted: 'enc', base_url: 'https://a.example.com' };
+      query.mockResolvedValueOnce({ rows: [row] }).mockResolvedValueOnce({ rows: [{ ...row, base_url: 'https://b.example.com' }] });
+      await expect(service.update('org-1', 'inst-1', { baseUrl: 'https://b.example.com', apiKey: 'new' })).resolves.toBeDefined();
     });
   });
 

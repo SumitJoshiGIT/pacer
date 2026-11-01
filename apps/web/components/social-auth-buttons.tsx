@@ -11,23 +11,37 @@ export function SocialAuthButtons() {
   // first request just set — and the callback would then fail with a state
   // mismatch depending on which redirect the browser ends up following.
   const [pendingProvider, setPendingProvider] = useState<"google" | "github" | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   async function signInWith(provider: "google" | "github") {
     if (pendingProvider) return;
     setPendingProvider(provider);
-    // Must be absolute: Better Auth resolves/redirects a relative callbackURL
-    // against the API's own origin (it's the API that issues the final
-    // redirect after the provider round-trip), not wherever the browser
-    // happened to be when this was called — a relative "/dashboard" would
-    // silently land the user on the API server, not this app.
-    await authClient.signIn.social({
-      provider,
-      callbackURL: `${window.location.origin}/dashboard`,
-    });
+    setError(null);
+    const failure = `${provider === "google" ? "Google" : "GitHub"} sign-in isn't available right now. Try another sign-in method.`;
+    try {
+      // Must be absolute: Better Auth resolves/redirects a relative callbackURL
+      // against the API's own origin (it's the API that issues the final
+      // redirect after the provider round-trip), not wherever the browser
+      // happened to be when this was called — a relative "/dashboard" would
+      // silently land the user on the API server, not this app.
+      const result = await authClient.signIn.social({
+        provider,
+        callbackURL: `${window.location.origin}/dashboard`,
+      });
+      // Success leaves the page, so the button stays pending until it does.
+      if (result?.error) {
+        setError(failure);
+        setPendingProvider(null);
+      }
+    } catch {
+      setError(failure);
+      setPendingProvider(null);
+    }
   }
 
   return (
     <div className="space-y-2">
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       <Button
         type="button"
         variant="outline"

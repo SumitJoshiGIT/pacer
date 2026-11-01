@@ -1,3 +1,4 @@
+import { assertSafeBaseUrl } from "./safe-url.js";
 import {
   DEFAULT_CITATION_INSTRUCTIONS,
   runWithFallback,
@@ -6,8 +7,7 @@ import {
   type SynthesizeAnswerResult,
   type GenerateDocsSynthesisInput,
   type GenerateDocsSynthesisResult,
-  type TokenUsage
-} from "./shared.js";
+  type TokenUsage, buildAnswerPrompt, buildDocsPrompt } from "./shared.js";
 import type { ProviderConfig } from "./provider.js";
 
 // Ollama has no SDK dependency here (matches the codebase's minimal-
@@ -61,12 +61,16 @@ async function requestChat(
   stream: boolean
 ): Promise<Response> {
   const baseUrl = resolveBaseUrl(config);
+  // Only a caller-supplied URL: OLLAMA_BASE_URL is our own deployment's config.
+  if (config?.baseUrl) await assertSafeBaseUrl(config.baseUrl);
   let response: Response;
   try {
     response = await fetch(`${baseUrl}/api/chat`, {
       method: "POST",
       headers: resolveHeaders(config),
-      body: JSON.stringify({ model, stream, messages })
+      body: JSON.stringify({ model, stream, messages }),
+      // A redirect would otherwise walk straight past the check above.
+      redirect: "error"
     });
   } catch (err) {
     // Unreachable host, connection refused, DNS failure, etc. — none of
@@ -156,7 +160,7 @@ export async function synthesizeAnswer(input: SynthesizeAnswerInput, config?: Pr
       getRetrievalModel(config),
       [
         { role: "system", content: input.citationInstructions ?? DEFAULT_CITATION_INSTRUCTIONS },
-        { role: "user", content: `${input.context}\n\nQuestion: ${input.question}` }
+        { role: "user", content: buildAnswerPrompt(input) }
       ],
       true
     );
@@ -174,7 +178,7 @@ export async function generateDocsSynthesis(input: GenerateDocsSynthesisInput, c
     const response = await requestChat(
       config,
       getDocsGenerationModel(config),
-      [{ role: "user", content: `${input.prompt}\n\nContext:\n${input.context}` }],
+      [{ role: "user", content: buildDocsPrompt(input) }],
       false
     );
     const body = (await response.json()) as OllamaChatChunk;

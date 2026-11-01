@@ -3,12 +3,8 @@ import type { Pool } from 'pg';
 import { PG_POOL } from '../database/database.module';
 import { SHARED_OWNERSHIP, type SharedOwnershipGateway } from './shared-ownership.provider';
 
-export interface FoldedFileEntry {
-  path: string;
-  nodeType: string;
-  nodeHash: string;
-  metrics: Record<string, unknown> | null;
-}
+export type { FoldedFileEntry } from '@pacer/shared';
+import type { FoldedFileEntry, TreeNodeHistoryRow } from '@pacer/shared';
 
 export interface FileTreeEntry extends FoldedFileEntry {
   discussionCount: number;
@@ -75,13 +71,6 @@ interface CommitTreeHeaderRow {
   authored_at: string | null;
 }
 
-interface TreeNodeHistoryRow {
-  path: string;
-  node_type: string;
-  node_hash: string;
-  metrics: Record<string, unknown> | null;
-}
-
 interface FileHistoryRow {
   commit_sha: string;
   author_name: string | null;
@@ -129,8 +118,8 @@ interface GraphSymbolRow {
 // functions themselves need a DI seam from this CJS app). OwnershipResponse
 // stays here — it's this endpoint's own {files, knowledgeIslandCount} HTTP
 // response wrapper, not something apps/worker's per-path delegation needs.
-export type { OwnershipHistoryRow, OwnershipOwner, OwnershipEntry, ImpactComponents, ImpactEntry, ImpactResponse } from '@aetherintel/shared';
-import type { OwnershipEntry, OwnershipHistoryRow, ImpactResponse } from '@aetherintel/shared';
+export type { OwnershipHistoryRow, OwnershipOwner, OwnershipEntry, ImpactComponents, ImpactEntry, ImpactResponse } from '@pacer/shared';
+import type { OwnershipEntry, OwnershipHistoryRow, ImpactResponse } from '@pacer/shared';
 
 export interface OwnershipResponse {
   files: OwnershipEntry[];
@@ -139,45 +128,24 @@ export interface OwnershipResponse {
 
 const FILE_HISTORY_LIMIT = 50;
 
-/**
- * Folds a repository's full chronological tree_nodes history (each row is
- * one file's diff on one commit — added/modified/removed/renamed/etc, never
- * a full snapshot) into the current accumulated file set. Exported as a
- * pure function so it's testable directly against synthetic row sequences
- * without mocking Pool for every scenario.
- */
-export function foldFileTree(rows: TreeNodeHistoryRow[]): FoldedFileEntry[] {
-  const tree = new Map<string, FoldedFileEntry>();
-  for (const row of rows) {
-    const status = typeof row.metrics?.status === 'string' ? row.metrics.status : undefined;
-    const previousPath = typeof row.metrics?.previousPath === 'string' ? row.metrics.previousPath : undefined;
-
-    if (status === 'removed') {
-      tree.delete(row.path);
-      continue;
-    }
-    if (status === 'renamed' && previousPath) {
-      tree.delete(previousPath);
-    }
-    tree.set(row.path, {
-      path: row.path,
-      nodeType: row.node_type,
-      nodeHash: row.node_hash,
-      metrics: row.metrics,
-    });
-  }
-  return [...tree.values()].sort((a, b) => a.path.localeCompare(b.path));
-}
+// The newest 'sync' row per path. A sync re-parses every file it touches, so
+// that row's symbols and outgoing edges are the file's complete current set.
+const LATEST_SYNC_FILE_CTE = `
+  latest AS (
+    SELECT DISTINCT ON (tn.path) tn.path, tn.commit_tree_id
+      FROM tree_nodes tn
+      JOIN commit_trees ct ON ct.id = tn.commit_tree_id
+     WHERE ct.repository_id = $1 AND ct.kind = 'sync' AND tn.node_type = 'file'
+     ORDER BY tn.path, ct.authored_at DESC, ct.id DESC
+  )`;
 
 /**
  * Read-only queries over the code graph (commit_trees/tree_nodes) for the
- * dashboard's file-tree/history views. Never writes — population is
- * apps/worker's job (GraphStore). "Current tree" is the chronological fold
- * of every commit's diff for the repository (see foldFileTree) — not just
- * the latest commit's own rows, since tree_nodes stores per-commit diffs,
- * not per-commit snapshots. On a multi-branch repo this still folds commits
- * from every branch together, not just the default branch — a known Phase 1
- * limitation, not a bug.
+ * dashboard's file-tree/history views. Never writes; population is
+ * apps/worker's job (GraphStore). commit_trees holds separate streams
+ * (Chapter 10 §Repository sync): the current tree, symbols and edges come only
+ * from kind = 'sync'; authorship and file history only from kind = 'commit'.
+ * PR snapshots are in neither, so unmerged work never appears as current.
  */
 @Injectable()
 export class GraphService {
@@ -202,8 +170,8 @@ export class GraphService {
     const header = await this.pool.query<CommitTreeHeaderRow>(
       `SELECT commit_sha, author_name, author_email, authored_at
          FROM commit_trees
-        WHERE repository_id = $1
-        ORDER BY authored_at DESC NULLS LAST, id DESC
+        WHERE repository_id = $1 AND kind <> 'pr'
+        ORDER BY (kind = 'commit') DESC, authored_at DESC NULLS LAST, id DESC
         LIMIT 1`,
       [repositoryId],
     );
@@ -212,17 +180,7 @@ export class GraphService {
       return null;
     }
 
-    // node_type = 'file' — symbol-level tree_nodes (added alongside FR-5.2's
-    // symbol extraction) share a file's own `path`, so without this filter
-    // they'd fold into this same map and clobber the real file entry.
-    const history = await this.pool.query<TreeNodeHistoryRow>(
-      `SELECT tn.path, tn.node_type, tn.node_hash, tn.metrics
-         FROM commit_trees ct
-         JOIN tree_nodes tn ON tn.commit_tree_id = ct.id
-        WHERE ct.repository_id = $1 AND tn.node_type = 'file'
-        ORDER BY ct.authored_at ASC NULLS FIRST, ct.id ASC`,
-      [repositoryId],
-    );
+    const history = await this.fetchSyncFileRows(repositoryId);
 
     // FR-5.1/FR-5.4 — discussion counts per path, so the tree surfaces which
     // files have active conversation without a separate click. Counted
@@ -247,7 +205,7 @@ export class GraphService {
       authorName: headerRow.author_name,
       authorEmail: headerRow.author_email,
       authoredAt: headerRow.authored_at,
-      files: foldFileTree(history.rows).map((file) => ({
+      files: this.shared.foldFileTree(history).map((file) => ({
         ...file,
         discussionCount: discussionCountByPath.get(file.path) ?? 0,
       })),
@@ -289,7 +247,7 @@ export class GraphService {
       `SELECT ct.commit_sha, ct.author_name, ct.author_email, ct.authored_at, tn.node_hash, tn.metrics
          FROM tree_nodes tn
          JOIN commit_trees ct ON ct.id = tn.commit_tree_id
-        WHERE ct.repository_id = $1 AND tn.path = $2 AND tn.node_type = 'file'
+        WHERE ct.repository_id = $1 AND ct.kind = 'commit' AND tn.path = $2 AND tn.node_type = 'file'
         ORDER BY ct.authored_at DESC NULLS LAST
         LIMIT $3`,
       [repositoryId, path, FILE_HISTORY_LIMIT],
@@ -305,6 +263,27 @@ export class GraphService {
     }));
   }
 
+  // node_type = 'file' because symbol rows share their file's path and would
+  // otherwise fold into the same map entry.
+  private async fetchSyncFileRows(repositoryId: string): Promise<TreeNodeHistoryRow[]> {
+    const result = await this.pool.query<TreeNodeHistoryRow>(
+      `SELECT tn.path, tn.node_type, tn.node_hash, tn.metrics
+         FROM commit_trees ct
+         JOIN tree_nodes tn ON tn.commit_tree_id = ct.id
+        WHERE ct.repository_id = $1 AND ct.kind = 'sync' AND tn.node_type = 'file'
+        ORDER BY ct.authored_at ASC, ct.id ASC`,
+      [repositoryId],
+    );
+    return result.rows;
+  }
+
+  // Undefined until the first sync lands, so a repo that is still indexing
+  // shows the attribution it has instead of nothing.
+  private async fetchCurrentPaths(repositoryId: string): Promise<Set<string> | undefined> {
+    const rows = await this.fetchSyncFileRows(repositoryId);
+    return rows.length > 0 ? new Set(this.shared.foldFileTree(rows).map((file) => file.path)) : undefined;
+  }
+
   // Shared by getOwnership and getImpact — both fold the same chronological
   // per-file-diff-plus-author history, just into different shapes.
   private async fetchAuthorshipHistory(repositoryId: string): Promise<OwnershipHistoryRow[]> {
@@ -315,7 +294,7 @@ export class GraphService {
       `SELECT tn.path, tn.node_type, tn.node_hash, tn.metrics, ct.author_name, ct.author_email
          FROM commit_trees ct
          JOIN tree_nodes tn ON tn.commit_tree_id = ct.id
-        WHERE ct.repository_id = $1 AND tn.node_type = 'file'
+        WHERE ct.repository_id = $1 AND ct.kind = 'commit' AND tn.node_type = 'file'
         ORDER BY ct.authored_at ASC NULLS FIRST, ct.id ASC`,
       [repositoryId],
     );
@@ -331,7 +310,7 @@ export class GraphService {
       return null;
     }
 
-    const files = this.shared.foldOwnership(history);
+    const files = this.shared.foldOwnership(history, await this.fetchCurrentPaths(repositoryId));
     return {
       files,
       knowledgeIslandCount: files.filter((f) => f.isKnowledgeIsland).length,
@@ -347,22 +326,17 @@ export class GraphService {
       return null;
     }
 
-    return { entries: this.shared.foldImpact(history) };
+    return { entries: this.shared.foldImpact(history, await this.fetchCurrentPaths(repositoryId)) };
   }
 
   /**
    * Problem 2 (canvas unification) — files as nodes, dependency_edges
    * ("imports" file-to-file, "uses" symbol-to-symbol — FR-5.2) as
-   * connections, for a React Flow-style graph view. Edges are deduped to
-   * the latest row per (from, to, edge_type) — an edge is only ever
-   * (re)written when its *source* is re-parsed on a push
-   * (GraphStore.upsertDependencyEdges), so an edge recorded 5 pushes ago
-   * can still be the most current information about that pair even though
-   * the node itself has since moved to a newer tree_node id. Then filtered
-   * to pairs still current: both paths in the file tree for 'imports', and
-   * for 'uses' additionally both (path, symbolName) pairs still present in
-   * the symbols list below — so a deleted/renamed file or a since-removed
-   * function doesn't show a ghost connection.
+   * connections, for a React Flow-style graph view. Symbols and outgoing edges
+   * come from each path's latest sync row (LATEST_SYNC_FILE_CTE), so a removed
+   * function or dropped import disappears with the next sync. An edge's target
+   * can sit in an older row when only the target changed, hence the filter
+   * below against the current path and symbol sets.
    */
   async getGraph(projectId: string): Promise<ProjectGraph | null> {
     const tree = await this.getFileTree(projectId);
@@ -373,18 +347,13 @@ export class GraphService {
     const repositoryId = await this.requireRepositoryId(projectId);
     const currentPaths = new Set(tree.files.map((f) => f.path));
 
-    // Symbols have no diff-style added/removed status the way files do —
-    // one row per (path, symbolName) is kept, whichever commit most
-    // recently touched it. A function deleted without the file itself
-    // being deleted won't disappear from this list; a known limitation of
-    // the regex-first approach (see pipeline/symbol-extractor.ts), not
-    // hardened against here.
     const symbolRows = await this.pool.query<GraphSymbolRow>(
-      `SELECT DISTINCT ON (tn.path, tn.symbol_name) tn.path, tn.symbol_name, tn.metrics
+      `WITH ${LATEST_SYNC_FILE_CTE}
+       SELECT tn.path, tn.symbol_name, tn.metrics
          FROM tree_nodes tn
-         JOIN commit_trees ct ON ct.id = tn.commit_tree_id
-        WHERE ct.repository_id = $1 AND tn.node_type = 'symbol'
-        ORDER BY tn.path, tn.symbol_name, ct.authored_at DESC NULLS LAST, ct.id DESC`,
+         JOIN latest ON latest.path = tn.path AND latest.commit_tree_id = tn.commit_tree_id
+        WHERE tn.node_type = 'symbol'
+        ORDER BY tn.path, tn.symbol_name`,
       [repositoryId],
     );
     const symbols = symbolRows.rows
@@ -399,16 +368,16 @@ export class GraphService {
     const currentSymbolKeys = new Set(symbols.map((s) => `${s.path}#${s.symbolName}`));
 
     const edgeRows = await this.pool.query<GraphEdgeRow>(
-      `SELECT DISTINCT ON (from_tn.path, from_tn.symbol_name, to_tn.path, to_tn.symbol_name, de.edge_type)
+      `WITH ${LATEST_SYNC_FILE_CTE}
+       SELECT DISTINCT ON (from_tn.path, from_tn.symbol_name, to_tn.path, to_tn.symbol_name, de.edge_type)
               from_tn.path AS from_path, from_tn.symbol_name AS from_symbol,
               to_tn.path AS to_path, to_tn.symbol_name AS to_symbol,
               de.edge_type, de.label
          FROM dependency_edges de
          JOIN tree_nodes from_tn ON from_tn.id = de.from_node_id
          JOIN tree_nodes to_tn ON to_tn.id = de.to_node_id
-         JOIN commit_trees from_ct ON from_ct.id = from_tn.commit_tree_id
-        WHERE from_ct.repository_id = $1
-        ORDER BY from_tn.path, from_tn.symbol_name, to_tn.path, to_tn.symbol_name, de.edge_type, from_ct.authored_at DESC NULLS LAST`,
+         JOIN latest ON latest.path = from_tn.path AND latest.commit_tree_id = from_tn.commit_tree_id
+        ORDER BY from_tn.path, from_tn.symbol_name, to_tn.path, to_tn.symbol_name, de.edge_type`,
       [repositoryId],
     );
 
