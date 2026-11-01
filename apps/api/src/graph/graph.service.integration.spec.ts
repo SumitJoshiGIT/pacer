@@ -25,6 +25,12 @@ const gateway = {
     [...new Set(rows.map((row) => row.path))]
       .filter((path) => !current || current.has(path))
       .map((path) => ({ path, owners: [], isKnowledgeIsland: false })),
+  foldDirectoryOwnership: () => [],
+  foldProjectOwnership: () => ({ path: '.', fileCount: 0, knowledgeIslandCount: 0, busFactor: 0, owners: [] }),
+  foldChurn: (rows: { path: string }[], current?: Set<string>) =>
+    [...new Set(rows.map((row) => row.path))]
+      .filter((path) => !current || current.has(path))
+      .map((path) => ({ path, churn: 0, changes: rows.filter((r) => r.path === path).length, authorCount: 1, lastChangedAt: null })),
   foldImpact: () => [],
 };
 
@@ -115,6 +121,17 @@ describeWithDb('GraphService against real Postgres', () => {
   it('limits ownership to current files', async () => {
     const ownership = await service.getOwnership(projectId);
     expect(ownership?.files.map((file) => file.path)).toEqual(['a.ts']);
+  });
+
+  it('selects a commit date for every history row, so windows and churn can read it', async () => {
+    const heatmap = await service.getDebtHeatmap(projectId);
+    expect(heatmap?.files).toEqual([expect.objectContaining({ path: 'a.ts', changes: 1, discussionCount: 0 })]);
+  });
+
+  it('walks blast radius over the current edge set only', async () => {
+    const radius = await service.getBlastRadius(projectId, 'b.ts');
+    expect(radius.dependents).toEqual([{ path: 'a.ts', depth: 1, via: 'b.ts' }]);
+    await expect(service.getBlastRadius(projectId, 'gone.ts')).rejects.toThrow('No such file');
   });
 
   it('reports file history from real commits only', async () => {

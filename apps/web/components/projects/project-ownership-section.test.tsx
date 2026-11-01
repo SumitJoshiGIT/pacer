@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { createQueryWrapper } from "@/test-utils/react-query";
 import type { Ownership } from "@/lib/graph-api";
 
@@ -14,10 +15,29 @@ vi.mock("@/lib/graph-api", async () => {
 import { ProjectOwnershipSection } from "./project-ownership-section";
 
 const projectId = "p-1";
+const ada = { authorName: "Ada Lovelace", authorEmail: "ada@example.com" };
+const grace = { authorName: "Grace Hopper", authorEmail: "grace@example.com" };
 
-function renderSection() {
-  return render(<ProjectOwnershipSection projectId={projectId} />, { wrapper: createQueryWrapper() });
+function renderSection(props: Partial<React.ComponentProps<typeof ProjectOwnershipSection>> = {}) {
+  return render(<ProjectOwnershipSection projectId={projectId} {...props} />, { wrapper: createQueryWrapper() });
 }
+
+const ownership: Ownership = {
+  knowledgeIslandCount: 1,
+  files: [
+    { path: "src/a.ts", owners: [{ ...ada, share: 1 }], isKnowledgeIsland: true },
+    {
+      path: "src/b.ts",
+      owners: [
+        { ...ada, share: 0.6 },
+        { ...grace, share: 0.4 },
+      ],
+      isKnowledgeIsland: false,
+    },
+  ],
+  directories: [{ path: "src", fileCount: 2, knowledgeIslandCount: 1, busFactor: 1, owners: [{ ...ada, share: 0.8 }, { ...grace, share: 0.2 }] }],
+  project: { path: ".", fileCount: 2, knowledgeIslandCount: 1, busFactor: 1, owners: [{ ...ada, share: 0.8 }, { ...grace, share: 0.2 }] },
+};
 
 describe("ProjectOwnershipSection", () => {
   beforeEach(() => {
@@ -32,24 +52,6 @@ describe("ProjectOwnershipSection", () => {
   });
 
   it("renders per-file ownership shares and flags knowledge islands", async () => {
-    const ownership: Ownership = {
-      knowledgeIslandCount: 1,
-      files: [
-        {
-          path: "src/a.ts",
-          owners: [{ authorName: "Ada Lovelace", authorEmail: "ada@example.com", share: 1 }],
-          isKnowledgeIsland: true,
-        },
-        {
-          path: "src/b.ts",
-          owners: [
-            { authorName: "Ada Lovelace", authorEmail: "ada@example.com", share: 0.6 },
-            { authorName: "Grace Hopper", authorEmail: "grace@example.com", share: 0.4 },
-          ],
-          isKnowledgeIsland: false,
-        },
-      ],
-    };
     getOwnership.mockResolvedValue(ownership);
     renderSection();
 
@@ -61,18 +63,54 @@ describe("ProjectOwnershipSection", () => {
     expect(screen.getByText(/1 of 2 files has a single owner/)).toBeInTheDocument();
   });
 
+  it("rolls ownership up per directory with a bus factor (FR-3.1 / FR-5.3)", async () => {
+    getOwnership.mockResolvedValue(ownership);
+    renderSection();
+
+    const row = (await screen.findByRole("row", { name: /^src / })) ?? screen.getByText("src").closest("tr")!;
+    expect(within(row).getByText("2")).toBeInTheDocument();
+    expect(within(row).getByText("1", { selector: "span" })).toBeInTheDocument();
+    expect(within(row).getByRole("img")).toHaveAccessibleName("Ada Lovelace 80%, Grace Hopper 20%");
+  });
+
+  it("links every file into the Graph tab (FR-5.4)", async () => {
+    getOwnership.mockResolvedValue(ownership);
+    renderSection();
+
+    expect(await screen.findByRole("link", { name: "src/a.ts" })).toHaveAttribute("href", "/dashboard/projects/p-1/graph?path=src%2Fa.ts");
+  });
+
+  it("filters the file list to one author, and reports it when controlled", async () => {
+    getOwnership.mockResolvedValue(ownership);
+    const onAuthorFilterChange = vi.fn();
+    const user = userEvent.setup();
+    renderSection({ authorFilter: null, onAuthorFilterChange });
+
+    await screen.findByText("src/a.ts");
+    await user.selectOptions(screen.getByLabelText("Filter by author"), "grace@example.com");
+    expect(onAuthorFilterChange).toHaveBeenCalledWith("grace@example.com");
+  });
+
+  it("applies a controlled author filter", async () => {
+    getOwnership.mockResolvedValue(ownership);
+    renderSection({ authorFilter: "grace@example.com" });
+
+    expect(await screen.findByText("src/b.ts")).toBeInTheDocument();
+    expect(screen.queryByText("src/a.ts")).not.toBeInTheDocument();
+  });
+
   it("scopes each owner to its own file rather than aggregating into a cross-file ranking", async () => {
     // Same author appears on two separate files — a per-person leaderboard
     // would collapse these into one ranked entry; per-file scoping keeps
     // them as two independent rows instead.
-    const ownership: Ownership = {
+    getOwnership.mockResolvedValue({
+      ...ownership,
       knowledgeIslandCount: 2,
       files: [
-        { path: "src/a.ts", owners: [{ authorName: "Ada Lovelace", authorEmail: "ada@example.com", share: 1 }], isKnowledgeIsland: true },
-        { path: "src/b.ts", owners: [{ authorName: "Ada Lovelace", authorEmail: "ada@example.com", share: 1 }], isKnowledgeIsland: true },
+        { path: "src/a.ts", owners: [{ ...ada, share: 1 }], isKnowledgeIsland: true },
+        { path: "src/b.ts", owners: [{ ...ada, share: 1 }], isKnowledgeIsland: true },
       ],
-    };
-    getOwnership.mockResolvedValue(ownership);
+    });
     renderSection();
 
     await screen.findByText("src/a.ts");

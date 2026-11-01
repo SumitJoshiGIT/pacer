@@ -5,14 +5,14 @@ import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
-import { KpiCard } from "@/components/kpi-card";
-import type { Status } from "@/components/status-chip";
+import { StatusChip, type Status } from "@/components/status-chip";
 import { getEvents, githubKeys } from "@/lib/github-api";
 import { listProjectTasks, taskKeys, type TaskStatus } from "@/lib/tasks-api";
 
+export const EVENTS_SAMPLE = 50;
+
 // todo/in_progress/done map onto the same neutral/processing/success tokens
-// StatusChip already uses everywhere else (see the Overview page's
-// pipelineStages block) — no new color semantics introduced for this tab.
+// StatusChip already uses everywhere else — no new colour semantics here.
 const TASK_STATUS_META: Record<TaskStatus, { label: string; status: Status }> = {
   todo: { label: "Todo", status: "neutral" },
   in_progress: { label: "In progress", status: "processing" },
@@ -21,7 +21,8 @@ const TASK_STATUS_META: Record<TaskStatus, { label: string; status: Status }> = 
 
 const TASK_STATUS_ORDER: TaskStatus[] = ["todo", "in_progress", "done"];
 
-export function ProjectAnalyticsSection({ projectId }: { projectId: string }) {
+/** Tasks and GitHub deliveries — the parts of the old Analytics tab that weren't about the code graph. */
+export function ProjectActivitySection({ projectId }: { projectId: string }) {
   const tasksQuery = useQuery({
     queryKey: taskKeys.list(projectId),
     queryFn: () => listProjectTasks(projectId),
@@ -31,7 +32,7 @@ export function ProjectAnalyticsSection({ projectId }: { projectId: string }) {
   // Query dedupes this against that request instead of double-fetching.
   const eventsQuery = useQuery({
     queryKey: githubKeys.events(projectId),
-    queryFn: () => getEvents(projectId, 50),
+    queryFn: () => getEvents(projectId, EVENTS_SAMPLE),
   });
 
   const statusCounts = useMemo(() => {
@@ -57,7 +58,7 @@ export function ProjectAnalyticsSection({ projectId }: { projectId: string }) {
   if (tasksQuery.isError || eventsQuery.isError) {
     return (
       <QueryError
-        what="analytics"
+        what="activity"
         onRetry={() => {
           void tasksQuery.refetch();
           void eventsQuery.refetch();
@@ -67,27 +68,33 @@ export function ProjectAnalyticsSection({ projectId }: { projectId: string }) {
   }
 
   return (
-    <div className="space-y-6">
-      <section className="grid gap-4 sm:grid-cols-3">
-        {tasksQuery.isLoading ? (
-          Array.from({ length: 3 }).map((_, i) => (
-            <div key={i} className="h-24 w-full animate-pulse rounded-xl bg-muted" />
-          ))
-        ) : (
-          TASK_STATUS_ORDER.map((status) => {
-            const meta = TASK_STATUS_META[status];
-            return (
-              <KpiCard
-                key={status}
-                title={meta.label}
-                value={String(statusCounts[status])}
-                hint={totalTasks > 0 ? `${Math.round((statusCounts[status] / totalTasks) * 100)}% of ${totalTasks} tasks` : "No tasks yet"}
-                status={{ status: meta.status, label: meta.label }}
-              />
-            );
-          })
-        )}
-      </section>
+    <div className="grid gap-4 lg:grid-cols-2">
+      <Card>
+        <CardHeader>
+          <CardTitle>Tasks</CardTitle>
+          <CardDescription>{totalTasks > 0 ? `${totalTasks} task${totalTasks === 1 ? "" : "s"} by status.` : "No tasks yet"}</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {tasksQuery.isLoading
+            ? Array.from({ length: 3 }).map((_, i) => <div key={i} className="h-6 w-full animate-pulse rounded bg-muted" />)
+            : TASK_STATUS_ORDER.map((status) => {
+                const meta = TASK_STATUS_META[status];
+                const count = statusCounts[status];
+                return (
+                  <div key={status}>
+                    <div className="flex items-baseline justify-between text-sm">
+                      <StatusChip status={meta.status} label={meta.label} />
+                      <span className="text-muted-foreground">
+                        {count}
+                        {totalTasks > 0 && ` · ${Math.round((count / totalTasks) * 100)}% of ${totalTasks} tasks`}
+                      </span>
+                    </div>
+                    <Progress value={totalTasks > 0 ? (count / totalTasks) * 100 : 0} className="mt-1" />
+                  </div>
+                );
+              })}
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader>

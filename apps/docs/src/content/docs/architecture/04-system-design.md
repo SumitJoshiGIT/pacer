@@ -361,11 +361,12 @@ Every `OrgRolesGuard(...)` entry in the Auth column below is this table as origi
 | `POST` | `/projects/{projectId}/repository/index` | bearer + `OrgRolesGuard(admin, lead)` | Start indexing, gated by `subscriptions.status` |
 | `GET` | `/projects/{projectId}/graph/tree` | bearer | **Shipped** — accumulated file tree, folded from every commit's diff (`GraphService.getFileTree`) |
 | `GET` | `/projects/{projectId}/graph/files/history` | bearer | **Shipped** — per-file commit history (`GraphService.getFileHistory`) |
-| `GET` | `/projects/{projectId}/graph/ownership` | bearer | Bus-factor / knowledge-distribution graph (FR-3.1, FR-5.3 — design in [Chapter 16](/architecture/collaboration-and-impact-analytics/)) |
-| `GET` | `/projects/{projectId}/graph/debt-heatmap` | bearer | Churn vs. support volume (FR-3.2) |
-| `GET` | `/projects/{projectId}/graph/blast-radius?nodeId=` | bearer | Downstream dependents of a module (FR-3.3) |
-| `GET` | `/projects/{projectId}/graph/tree/{nodeId}/discussions` | bearer | Diff-hunk-anchored discussion thread (FR-5.1 — see [Chapter 16](/architecture/collaboration-and-impact-analytics/)) |
-| `GET` | `/projects/{projectId}/graph/impact?window=` | bearer | Explainable per-author impact scores (FR-5.2 — see [Chapter 16](/architecture/collaboration-and-impact-analytics/)) |
+| `GET` | `/projects/{projectId}/graph/ownership` | bearer | **Shipped** — per-file shares, per-directory bus factors, project bus factor (FR-3.1, FR-5.3 — design in [Chapter 16](/architecture/collaboration-and-impact-analytics/)) |
+| `GET` | `/projects/{projectId}/graph/debt-heatmap` | bearer | **Shipped** — churn vs. anchored-discussion volume per file (FR-3.2) |
+| `GET` | `/projects/{projectId}/graph/blast-radius?path=` | bearer | **Shipped** — transitive importers of a file, nearest first (FR-3.3). Keyed by path like every other graph route, not node id |
+| `GET` | `/projects/{projectId}/graph/discussions?path=` | bearer | **Shipped** — diff-hunk-anchored discussion thread for a file (FR-5.1 — see [Chapter 16](/architecture/collaboration-and-impact-analytics/)) |
+| `GET` | `/projects/{projectId}/graph/impact?window=` | bearer | **Shipped** — explainable per-author impact scores, `window` = `30d`/`90d`/`365d`/`all` (FR-5.2 — see [Chapter 16](/architecture/collaboration-and-impact-analytics/)) |
+| `GET` | `/projects/{projectId}/graph/canvas` | bearer | **Shipped** — files, symbols and dependency edges for the Graph tab's canvas |
 | `POST` | `/query` | bearer | Hybrid retrieval with citations, used by dashboard + bot (FR-4.1) |
 | `GET/POST` | `/projects/{projectId}/docs-review-queue` | bearer + `OrgRolesGuard(admin, lead)` | Approve/edit/reject AI-generated docs before permanent index (FR-3.4) |
 

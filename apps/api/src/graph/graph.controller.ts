@@ -2,7 +2,7 @@ import { BadRequestException, Controller, Get, Param, Query, UseGuards } from '@
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RequirePermission } from '../common/authorization/permissions.decorator';
 import { PermissionsGuard } from '../common/authorization/permissions.guard';
-import { GraphService } from './graph.service';
+import { GraphService, IMPACT_WINDOWS, type ImpactWindow } from './graph.service';
 
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 @RequirePermission('project:read', 'project')
@@ -33,8 +33,25 @@ export class GraphController {
   }
 
   @Get('impact')
-  getImpact(@Param('projectId') projectId: string) {
-    return this.graphService.getImpact(projectId);
+  getImpact(@Param('projectId') projectId: string, @Query('window') window?: string) {
+    if (window !== undefined && !IMPACT_WINDOWS.includes(window as ImpactWindow)) {
+      throw new BadRequestException(`window must be one of ${IMPACT_WINDOWS.join(', ')}`);
+    }
+    return this.graphService.getImpact(projectId, (window as ImpactWindow | undefined) ?? 'all');
+  }
+
+  // Nullable, not a 404 — same reasoning as getTree above.
+  @Get('debt-heatmap')
+  getDebtHeatmap(@Param('projectId') projectId: string) {
+    return this.graphService.getDebtHeatmap(projectId);
+  }
+
+  @Get('blast-radius')
+  getBlastRadius(@Param('projectId') projectId: string, @Query('path') path: string) {
+    if (!path) {
+      throw new BadRequestException('Missing path query parameter');
+    }
+    return this.graphService.getBlastRadius(projectId, path);
   }
 
   @Get('discussions')

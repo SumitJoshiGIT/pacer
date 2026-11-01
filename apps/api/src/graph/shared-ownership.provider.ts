@@ -1,10 +1,13 @@
-import type { foldFileTree, foldImpact, foldOwnership } from '@pacer/shared';
+import type { foldChurn, foldDirectoryOwnership, foldFileTree, foldImpact, foldOwnership, foldProjectOwnership } from '@pacer/shared';
 
 export const SHARED_OWNERSHIP = Symbol('SHARED_OWNERSHIP');
 
 export interface SharedOwnershipGateway {
   foldFileTree: typeof foldFileTree;
   foldOwnership: typeof foldOwnership;
+  foldDirectoryOwnership: typeof foldDirectoryOwnership;
+  foldProjectOwnership: typeof foldProjectOwnership;
+  foldChurn: typeof foldChurn;
   foldImpact: typeof foldImpact;
 }
 
@@ -17,5 +20,12 @@ export interface SharedOwnershipGateway {
  */
 export async function createSharedOwnershipGateway(): Promise<SharedOwnershipGateway> {
   const shared = await import('@pacer/shared');
-  return { foldFileTree: shared.foldFileTree, foldOwnership: shared.foldOwnership, foldImpact: shared.foldImpact };
+  return {
+    foldFileTree: shared.foldFileTree,
+    foldOwnership: shared.foldOwnership,
+    foldDirectoryOwnership: shared.foldDirectoryOwnership,
+    foldProjectOwnership: shared.foldProjectOwnership,
+    foldChurn: shared.foldChurn,
+    foldImpact: shared.foldImpact,
+  };
 }

@@ -5,7 +5,6 @@ import { usePathname } from "next/navigation";
 import { useEffect, useRef } from "react";
 import {
   ArrowLeft,
-  BarChart3,
   Building2,
   CreditCard,
   FileText,
@@ -65,7 +64,6 @@ function projectNavItems(projectId: string): { label: string; href: string; icon
     { label: "Chat", href: `${base}/chat`, icon: MessageCircle },
     { label: "Graph", href: `${base}/graph`, icon: GitBranch },
     { label: "Insights", href: `${base}/insights`, icon: TrendingUp },
-    { label: "Analytics", href: `${base}/analytics`, icon: BarChart3 },
     { label: "Settings", href: `${base}/settings`, icon: Settings },
   ];
 }

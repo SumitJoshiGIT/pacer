@@ -7,6 +7,8 @@ export interface OwnershipHistoryRow {
   metrics: Record<string, unknown> | null;
   author_name: string | null;
   author_email: string | null;
+  /** Commit date. Optional because older callers don't select it; only the windowed and churn folds read it. */
+  authored_at?: string | null;
 }
 
 export interface OwnershipOwner {
@@ -131,10 +133,141 @@ export function foldOwnership(rows: OwnershipHistoryRow[], currentPaths?: Readon
   return entries.sort((a, b) => a.path.localeCompare(b.path));
 }
 
+export interface DirectoryOwnershipEntry {
+  path: string; // directory path, or "root" for files with no directory
+  fileCount: number;
+  knowledgeIslandCount: number;
+  /** Fewest owners whose combined share covers half the directory — Chapter 1's "people who must leave before it stalls". */
+  busFactor: number;
+  owners: OwnershipOwner[];
+}
+
+const BUS_FACTOR_COVERAGE = 0.5;
+
+function directoriesOf(path: string): string[] {
+  const parts = path.split("/");
+  if (parts.length === 1) return ["root"];
+  const dirs: string[] = [];
+  for (let depth = 1; depth < parts.length; depth += 1) {
+    dirs.push(parts.slice(0, depth).join("/"));
+  }
+  return dirs;
+}
+
+/**
+ * Rolls per-file ownership up to every ancestor directory — FR-5.3 asks for
+ * knowledge concentration "per file and directory", and FR-3.1's bus factor
+ * only means something at module level. Each file counts equally (its shares
+ * already sum to 1), so a directory's share for an author is the mean of that
+ * author's share across its files: a 2000-line file and a 20-line file are
+ * one file each, which is the same deliberate choice as foldOwnership's
+ * additions-not-LOC weighting. A directory contains every file beneath it,
+ * not just direct children, so "src" answers "who could maintain src".
+ */
+export function foldDirectoryOwnership(files: OwnershipEntry[]): DirectoryOwnershipEntry[] {
+  const dirs = new Map<string, OwnershipEntry[]>();
+  for (const file of files) {
+    for (const dir of directoriesOf(file.path)) {
+      dirs.set(dir, [...(dirs.get(dir) ?? []), file]);
+    }
+  }
+  return [...dirs.entries()].map(([path, members]) => rollup(path, members)).sort((a, b) => a.path.localeCompare(b.path));
+}
+
+/** The whole repository as one module — the project-level bus factor the dashboard headlines. */
+export function foldProjectOwnership(files: OwnershipEntry[]): DirectoryOwnershipEntry {
+  return rollup(".", files);
+}
+
+function rollup(path: string, files: OwnershipEntry[]): DirectoryOwnershipEntry {
+  const weights = new Map<string, AuthorWeight>();
+  let knowledgeIslandCount = 0;
+  for (const file of files) {
+    if (file.isKnowledgeIsland) knowledgeIslandCount += 1;
+    for (const owner of file.owners) {
+      const key = owner.authorEmail ?? owner.authorName ?? "unknown";
+      const existing = weights.get(key);
+      weights.set(key, { authorName: owner.authorName, authorEmail: owner.authorEmail, weight: (existing?.weight ?? 0) + owner.share });
+    }
+  }
+  const fileCount = files.length || 1;
+  const owners = [...weights.values()]
+    .map((w) => ({ authorName: w.authorName, authorEmail: w.authorEmail, share: w.weight / fileCount }))
+    .sort((a, b) => b.share - a.share);
+  let covered = 0;
+  let busFactor = 0;
+  for (const owner of owners) {
+    busFactor += 1;
+    covered += owner.share;
+    if (covered >= BUS_FACTOR_COVERAGE) break;
+  }
+  return { path, fileCount: files.length, knowledgeIslandCount, busFactor, owners };
+}
+
+export interface ChurnEntry {
+  path: string;
+  churn: number; // additions + deletions across every recorded change to the current file
+  changes: number; // recorded commits touching it
+  authorCount: number;
+  lastChangedAt: string | null;
+}
+
+/**
+ * Per-file churn for the debt heatmap (FR-3.2, "churn vs support volume").
+ * Follows foldOwnership's lifecycle rules exactly: a rename carries history
+ * across, a deletion resets it, and only files in `currentPaths` are
+ * reported. Support volume (discussion counts) is joined on by the caller —
+ * it lives in tree_node_discussions, not in these rows.
+ */
+export function foldChurn(rows: OwnershipHistoryRow[], currentPaths?: ReadonlySet<string>): ChurnEntry[] {
+  const files = new Map<string, { churn: number; changes: number; authors: Set<string>; lastChangedAt: string | null }>();
+
+  for (const row of rows) {
+    const status = typeof row.metrics?.status === "string" ? row.metrics.status : undefined;
+    const previousPath = typeof row.metrics?.previousPath === "string" ? row.metrics.previousPath : undefined;
+
+    if (status === "removed") {
+      files.delete(row.path);
+      continue;
+    }
+    if (status === "renamed" && previousPath && files.has(previousPath)) {
+      files.set(row.path, files.get(previousPath)!);
+      files.delete(previousPath);
+    }
+
+    const entry = files.get(row.path) ?? { churn: 0, changes: 0, authors: new Set<string>(), lastChangedAt: null };
+    const additions = typeof row.metrics?.additions === "number" ? row.metrics.additions : 0;
+    const deletions = typeof row.metrics?.deletions === "number" ? row.metrics.deletions : 0;
+    entry.churn += additions + deletions;
+    entry.changes += 1;
+    entry.authors.add(row.author_email ?? row.author_name ?? "unknown");
+    if (row.authored_at && (!entry.lastChangedAt || row.authored_at > entry.lastChangedAt)) {
+      entry.lastChangedAt = row.authored_at;
+    }
+    files.set(row.path, entry);
+  }
+
+  return [...files.entries()]
+    .filter(([path]) => !currentPaths || currentPaths.has(path))
+    .map(([path, entry]) => ({
+      path,
+      churn: entry.churn,
+      changes: entry.changes,
+      authorCount: entry.authors.size,
+      lastChangedAt: entry.lastChangedAt
+    }))
+    .sort((a, b) => a.path.localeCompare(b.path));
+}
+
 export interface ImpactComponents {
   churnAdjustedDiffSize: number;
   hotspotProximity: number;
   reviewEngagement: number | null; // null = not yet computed — pending FR-5.1 (discussion-thread ingestion)
+}
+
+export interface ImpactOptions {
+  /** Only diffs authored at or after this instant count. Undated rows are left out of a windowed fold. */
+  since?: Date;
 }
 
 export interface ImpactEntry {
@@ -180,9 +313,15 @@ function pathPrefixOf(path: string): string {
  * author. This is per-section impact data, not a cross-team ranking, and a
  * score-sorted response would read as exactly the leaderboard NFR-4.1
  * exists to prevent.
+ *
+ * `options.since` is the `?window=` of Chapter 16's API table: it limits
+ * which diffs are summed, while ownership (and so hotspotProximity's owner
+ * counts) still reflects the whole history, because a file is contested
+ * by everyone who ever wrote it, not only by this window's authors.
  */
-export function foldImpact(rows: OwnershipHistoryRow[], currentPaths?: ReadonlySet<string>): ImpactEntry[] {
+export function foldImpact(rows: OwnershipHistoryRow[], currentPaths?: ReadonlySet<string>, options: ImpactOptions = {}): ImpactEntry[] {
   const ownership = foldOwnership(rows, currentPaths);
+  const sinceIso = options.since?.toISOString();
   const distinctOwnerCountByPath = new Map<string, number>();
   for (const entry of ownership) {
     distinctOwnerCountByPath.set(entry.path, entry.owners.length);
@@ -203,6 +342,7 @@ export function foldImpact(rows: OwnershipHistoryRow[], currentPaths?: ReadonlyS
     }
     const status = typeof row.metrics?.status === "string" ? row.metrics.status : undefined;
     if (status === "removed") continue;
+    if (sinceIso && (!row.authored_at || new Date(row.authored_at).toISOString() < sinceIso)) continue;
 
     const authorKey = row.author_email ?? row.author_name ?? "unknown";
     const pathPrefix = pathPrefixOf(row.path);

@@ -118,15 +118,56 @@ interface GraphSymbolRow {
 // functions themselves need a DI seam from this CJS app). OwnershipResponse
 // stays here — it's this endpoint's own {files, knowledgeIslandCount} HTTP
 // response wrapper, not something apps/worker's per-path delegation needs.
-export type { OwnershipHistoryRow, OwnershipOwner, OwnershipEntry, ImpactComponents, ImpactEntry, ImpactResponse } from '@pacer/shared';
-import type { OwnershipEntry, OwnershipHistoryRow, ImpactResponse } from '@pacer/shared';
+export type {
+  OwnershipHistoryRow,
+  OwnershipOwner,
+  OwnershipEntry,
+  DirectoryOwnershipEntry,
+  ChurnEntry,
+  ImpactComponents,
+  ImpactEntry,
+} from '@pacer/shared';
+import type { ChurnEntry, DirectoryOwnershipEntry, ImpactEntry, OwnershipEntry, OwnershipHistoryRow } from '@pacer/shared';
+import { computeBlastRadius, type BlastRadius } from './blast-radius';
+
+export type { BlastRadius, BlastRadiusDependent } from './blast-radius';
 
 export interface OwnershipResponse {
   files: OwnershipEntry[];
+  /** Every ancestor directory of every file, with bus factor — FR-3.1 / FR-5.3 "per directory". */
+  directories: DirectoryOwnershipEntry[];
+  /** The repository as one module: the headline bus factor. */
+  project: DirectoryOwnershipEntry;
   knowledgeIslandCount: number;
 }
 
+/** Chapter 16's `?window=`. 'all' is the default and what the fold always did before. */
+export const IMPACT_WINDOWS = ['30d', '90d', '365d', 'all'] as const;
+export type ImpactWindow = (typeof IMPACT_WINDOWS)[number];
+
+export interface ImpactResponse {
+  window: ImpactWindow;
+  since: string | null;
+  entries: ImpactEntry[];
+}
+
+export interface DebtHeatmapEntry extends ChurnEntry {
+  /** Support volume: discussion threads anchored to this file, across its history. */
+  discussionCount: number;
+}
+
+/** FR-3.2 — one point per current file; churn on one axis, discussions on the other. */
+export interface DebtHeatmapResponse {
+  files: DebtHeatmapEntry[];
+}
+
 const FILE_HISTORY_LIMIT = 50;
+
+function windowStart(window: ImpactWindow, now = new Date()): Date | undefined {
+  if (window === 'all') return undefined;
+  const days = Number(window.slice(0, -1));
+  return new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+}
 
 // The newest 'sync' row per path. A sync re-parses every file it touches, so
 // that row's symbols and outgoing edges are the file's complete current set.
@@ -182,22 +223,7 @@ export class GraphService {
 
     const history = await this.fetchSyncFileRows(repositoryId);
 
-    // FR-5.1/FR-5.4 — discussion counts per path, so the tree surfaces which
-    // files have active conversation without a separate click. Counted
-    // across every historical tree_node for a path (discussions anchor to
-    // a specific commit's node row, not a stable per-file id — see
-    // GraphStore.findTreeNodeId), same reasoning getFileHistory already
-    // uses to look across all commits for one path, not just the latest.
-    const counts = await this.pool.query<DiscussionCountRow>(
-      `SELECT tn.path, count(*)::text AS count
-         FROM tree_node_discussions td
-         JOIN tree_nodes tn ON tn.id = td.tree_node_id
-         JOIN commit_trees ct ON ct.id = tn.commit_tree_id
-        WHERE ct.repository_id = $1
-        GROUP BY tn.path`,
-      [repositoryId],
-    );
-    const discussionCountByPath = new Map(counts.rows.map((row) => [row.path, Number(row.count)]));
+    const discussionCountByPath = await this.fetchDiscussionCounts(repositoryId);
 
     const [headerRow] = header.rows;
     return {
@@ -210,6 +236,25 @@ export class GraphService {
         discussionCount: discussionCountByPath.get(file.path) ?? 0,
       })),
     };
+  }
+
+  // FR-5.1/FR-5.4 — discussion counts per path, so the tree surfaces which
+  // files have active conversation without a separate click. Counted
+  // across every historical tree_node for a path (discussions anchor to
+  // a specific commit's node row, not a stable per-file id — see
+  // GraphStore.findTreeNodeId), same reasoning getFileHistory already
+  // uses to look across all commits for one path, not just the latest.
+  private async fetchDiscussionCounts(repositoryId: string): Promise<Map<string, number>> {
+    const counts = await this.pool.query<DiscussionCountRow>(
+      `SELECT tn.path, count(*)::text AS count
+         FROM tree_node_discussions td
+         JOIN tree_nodes tn ON tn.id = td.tree_node_id
+         JOIN commit_trees ct ON ct.id = tn.commit_tree_id
+        WHERE ct.repository_id = $1
+        GROUP BY tn.path`,
+      [repositoryId],
+    );
+    return new Map(counts.rows.map((row) => [row.path, Number(row.count)]));
   }
 
   /** FR-5.1 — the discussion thread anchored to one file, across every commit that touched it. */
@@ -291,7 +336,7 @@ export class GraphService {
     // history query above; symbol rows would otherwise double-count into
     // ownership/impact weight under the same path.
     const result = await this.pool.query<OwnershipHistoryRow>(
-      `SELECT tn.path, tn.node_type, tn.node_hash, tn.metrics, ct.author_name, ct.author_email
+      `SELECT tn.path, tn.node_type, tn.node_hash, tn.metrics, ct.author_name, ct.author_email, ct.authored_at
          FROM commit_trees ct
          JOIN tree_nodes tn ON tn.commit_tree_id = ct.id
         WHERE ct.repository_id = $1 AND ct.kind = 'commit' AND tn.node_type = 'file'
@@ -313,12 +358,14 @@ export class GraphService {
     const files = this.shared.foldOwnership(history, await this.fetchCurrentPaths(repositoryId));
     return {
       files,
+      directories: this.shared.foldDirectoryOwnership(files),
+      project: this.shared.foldProjectOwnership(files),
       knowledgeIslandCount: files.filter((f) => f.isKnowledgeIsland).length,
     };
   }
 
   /** FR-5.2 — explainable per-author, per-directory impact scores, Chapter 16 Design 2. */
-  async getImpact(projectId: string): Promise<ImpactResponse | null> {
+  async getImpact(projectId: string, window: ImpactWindow = 'all'): Promise<ImpactResponse | null> {
     const repositoryId = await this.requireRepositoryId(projectId);
     const history = await this.fetchAuthorshipHistory(repositoryId);
 
@@ -326,7 +373,42 @@ export class GraphService {
       return null;
     }
 
-    return { entries: this.shared.foldImpact(history, await this.fetchCurrentPaths(repositoryId)) };
+    const since = windowStart(window);
+    return {
+      window,
+      since: since?.toISOString() ?? null,
+      entries: this.shared.foldImpact(history, await this.fetchCurrentPaths(repositoryId), { since }),
+    };
+  }
+
+  /** FR-3.2 — churn vs support volume per current file. Null until the first commit lands, like getOwnership. */
+  async getDebtHeatmap(projectId: string): Promise<DebtHeatmapResponse | null> {
+    const repositoryId = await this.requireRepositoryId(projectId);
+    const history = await this.fetchAuthorshipHistory(repositoryId);
+
+    if (history.length === 0) {
+      return null;
+    }
+
+    const churn = this.shared.foldChurn(history, await this.fetchCurrentPaths(repositoryId));
+    const discussionCountByPath = await this.fetchDiscussionCounts(repositoryId);
+    return {
+      files: churn.map((entry) => ({ ...entry, discussionCount: discussionCountByPath.get(entry.path) ?? 0 })),
+    };
+  }
+
+  /**
+   * FR-3.3 — downstream dependents of one file, from the same current edge set
+   * the canvas draws. Throws NotFound for a path that isn't in the current
+   * tree: unlike "no commits yet", asking about a file that doesn't exist is
+   * a caller error, not an empty state.
+   */
+  async getBlastRadius(projectId: string, path: string): Promise<BlastRadius> {
+    const graph = await this.getGraph(projectId);
+    if (!graph || !graph.nodes.some((node) => node.path === path)) {
+      throw new NotFoundException('No such file in the current tree');
+    }
+    return computeBlastRadius(graph.edges, path);
   }
 
   /**

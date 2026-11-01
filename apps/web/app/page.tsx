@@ -170,7 +170,10 @@ const demoGraphData: { graph: ProjectGraph; ownership: Ownership } = {
         owners: [{ authorName: owner.name, authorEmail: owner.email, share: 0.58 + (index % 4) * 0.1 }],
         isKnowledgeIsland: path.includes("bus-factor") || path.includes("slack-context")
       };
-    })
+    }),
+    // The canvas demo only reads `files`; these keep the shape honest.
+    directories: [],
+    project: { path: ".", fileCount: demoPaths.length, knowledgeIslandCount: 2, busFactor: 2, owners: [] }
   }
 };
 

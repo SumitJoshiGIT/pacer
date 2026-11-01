@@ -108,11 +108,21 @@ The integration point already exists and is live: `GraphService.getFileTree`/`ge
 
 | Method | Path | Status | Purpose |
 | --- | --- | --- | --- |
-| `GET` | `/projects/{projectId}/graph/tree` | **shipped** | File tree, extend response with `discussionCount` per file (FR-5.4) |
-| `GET` | `/projects/{projectId}/graph/files/history` | **shipped** | Per-file commit history, extend with inline `discussions` (FR-5.4) |
-| `GET` | `/projects/{projectId}/graph/tree/{nodeId}/discussions` | new | Full discussion thread for one code section (FR-5.1) |
-| `GET` | `/projects/{projectId}/graph/impact?window=` | new | Impact scores + components for a time window (FR-5.2) |
-| `GET` | `/projects/{projectId}/graph/ownership` | named, unbuilt (Ch. 4) | Now concretely: knowledge-distribution/bus-factor from Design 3 (FR-3.1/FR-5.3) |
+| `GET` | `/projects/{projectId}/graph/tree` | **shipped** | File tree, with `discussionCount` per file (FR-5.4) |
+| `GET` | `/projects/{projectId}/graph/files/history` | **shipped** | Per-file commit history (FR-5.4) |
+| `GET` | `/projects/{projectId}/graph/discussions?path=` | **shipped** | Full discussion thread for one file, across every commit that touched it (FR-5.1). Keyed by path, not node id, because a discussion anchors to one commit's node row and a file has many |
+| `GET` | `/projects/{projectId}/graph/impact?window=` | **shipped** | Impact scores + components; `window` is `30d`, `90d`, `365d` or `all` (default). The window limits which diffs are summed; owner counts behind `hotspotProximity` still use the whole history (FR-5.2) |
+| `GET` | `/projects/{projectId}/graph/ownership` | **shipped** | Per-file shares plus `directories` (every ancestor directory, each with a bus factor) and `project` (the repo as one module) — Design 3 (FR-3.1/FR-5.3) |
+| `GET` | `/projects/{projectId}/graph/debt-heatmap` | **shipped** | Per-file churn, change count, author count and anchored-discussion count (FR-3.2) |
+| `GET` | `/projects/{projectId}/graph/blast-radius?path=` | **shipped** | Transitive importers of one file, nearest first, plus its direct imports (FR-3.3) |
+
+### Bus factor, as computed
+
+Chapter 1's glossary defines bus factor as the people who must leave before a module stalls. `foldDirectoryOwnership` (`packages/shared/src/ownership/fold-ownership.ts`) makes that concrete: a directory's share for an author is the mean of that author's per-file share across every file beneath it (each file weighted equally, the same deliberate choice as additions-not-LOC in `foldOwnership`), and the bus factor is the fewest owners, largest share first, whose combined share reaches 50%. A directory with one owner at 95%+ on every file is a knowledge island with bus factor 1; one split evenly across four people has bus factor 2.
+
+### The Insights page
+
+`/dashboard/projects/{id}/insights` (`apps/web/components/projects/project-insights-section.tsx`) is the one screen for everything in this chapter and FR-3.1–3.3, in this order: four KPI cards (knowledge islands, project bus factor, open tasks, GitHub deliveries with a 14-day sparkline — Chapter 11's four-card cap), knowledge distribution (directory table with bus factors, then files with share bars and an author filter), the debt heatmap (churn × discussions scatter plus the hottest files), blast radius (pick a file), impact by section (with the window selector), and task/GitHub activity. Every file named anywhere on the page links to `/graph?path=`, and an impact entry's "Show files" filters the ownership list to that author on the same page — this is FR-5.4 in practice: one graph, several lenses, no handoff. A project with no repository connected gets one "connect a repository" card in place of the four graph sections, because every `/graph/*` route answers 404 until there is a repository. The old `/analytics` route redirects here.
 
 ## Non-functional constraint: NFR-4.1
 

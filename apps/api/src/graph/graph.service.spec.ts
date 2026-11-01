@@ -13,6 +13,9 @@ import { SHARED_OWNERSHIP } from './shared-ownership.provider';
 // GraphService's own delegation contract (fetch history, call the fold,
 // wrap the result), not the folding algorithm itself.
 const foldOwnership = jest.fn();
+const foldDirectoryOwnership = jest.fn();
+const foldProjectOwnership = jest.fn();
+const foldChurn = jest.fn();
 const foldImpact = jest.fn();
 // A plain function, not jest.fn(): resetAllMocks would blank it between tests.
 // The real fold is ESM-only and covered in packages/shared.
@@ -29,7 +32,7 @@ describe('GraphService', () => {
       providers: [
         GraphService,
         { provide: PG_POOL, useValue: { query } },
-        { provide: SHARED_OWNERSHIP, useValue: { foldFileTree, foldOwnership, foldImpact } },
+        { provide: SHARED_OWNERSHIP, useValue: { foldFileTree, foldOwnership, foldDirectoryOwnership, foldProjectOwnership, foldChurn, foldImpact } },
       ],
     }).compile();
     service = module.get<GraphService>(GraphService);
@@ -250,17 +253,23 @@ describe('GraphService', () => {
       };
       query.mockResolvedValueOnce({ rows: [historyRow] });
       query.mockResolvedValueOnce({ rows: [{ ...historyRow, metrics: {} }] }); // current paths
-      foldOwnership.mockReturnValue([
+      const folded = [
         {
           path: 'src/a.ts',
           owners: [{ authorName: 'Ada Lovelace', authorEmail: 'ada@example.com', share: 1 }],
           isKnowledgeIsland: true,
         },
-      ]);
+      ];
+      foldOwnership.mockReturnValue(folded);
+      const directories = [{ path: 'src', fileCount: 1, knowledgeIslandCount: 1, busFactor: 1, owners: folded[0].owners }];
+      foldDirectoryOwnership.mockReturnValue(directories);
+      const project = { ...directories[0], path: '.' };
+      foldProjectOwnership.mockReturnValue(project);
 
       const result = await service.getOwnership('project-1');
 
       expect(foldOwnership).toHaveBeenCalledWith([historyRow], new Set(['src/a.ts']));
+      expect(foldDirectoryOwnership).toHaveBeenCalledWith(folded);
       expect(query.mock.calls[1][0]).toContain("ct.kind = 'commit'");
       expect(query.mock.calls[2][0]).toContain("ct.kind = 'sync'");
       expect(result).toEqual({
@@ -271,6 +280,8 @@ describe('GraphService', () => {
             isKnowledgeIsland: true,
           },
         ],
+        directories,
+        project,
         knowledgeIslandCount: 1,
       });
     });
@@ -314,8 +325,11 @@ describe('GraphService', () => {
 
       const result = await service.getImpact('project-1');
 
-      expect(foldImpact).toHaveBeenCalledWith([historyRow], undefined);
+      expect(foldImpact).toHaveBeenCalledWith([historyRow], undefined, { since: undefined });
+      expect(query.mock.calls[1][0]).toContain('ct.authored_at');
       expect(result).toEqual({
+        window: 'all',
+        since: null,
         entries: [
           {
             authorName: 'Ada Lovelace',
@@ -326,6 +340,97 @@ describe('GraphService', () => {
           },
         ],
       });
+    });
+
+    it('turns a window into a since date for the fold and echoes it back', async () => {
+      query.mockResolvedValueOnce({ rows: [{ id: 'repo-uuid' }] });
+      query.mockResolvedValueOnce({ rows: [{ path: 'a.ts' }] });
+      query.mockResolvedValueOnce({ rows: [] });
+      foldImpact.mockReturnValue([]);
+      const before = Date.now();
+
+      const result = await service.getImpact('project-1', '30d');
+
+      const since = foldImpact.mock.calls[0][2].since as Date;
+      expect(Date.now() - 30 * 86_400_000 - since.getTime()).toBeLessThan(5_000);
+      expect(since.getTime()).toBeGreaterThanOrEqual(before - 30 * 86_400_000 - 5_000);
+      expect(result).toEqual({ window: '30d', since: since.toISOString(), entries: [] });
+    });
+  });
+
+  describe('getDebtHeatmap', () => {
+    it('returns null when the repository has no history yet', async () => {
+      query.mockResolvedValueOnce({ rows: [{ id: 'repo-uuid' }] });
+      query.mockResolvedValueOnce({ rows: [] });
+
+      expect(await service.getDebtHeatmap('project-1')).toBeNull();
+    });
+
+    it('joins discussion counts onto the churn fold, defaulting to 0', async () => {
+      query.mockResolvedValueOnce({ rows: [{ id: 'repo-uuid' }] });
+      const historyRow = { path: 'src/a.ts', node_type: 'file', node_hash: 'h', metrics: {}, author_name: null, author_email: null, authored_at: null };
+      query.mockResolvedValueOnce({ rows: [historyRow] }); // history
+      query.mockResolvedValueOnce({ rows: [] }); // current paths (nothing synced yet)
+      query.mockResolvedValueOnce({ rows: [{ path: 'src/a.ts', count: '3' }] }); // discussion counts
+      foldChurn.mockReturnValue([
+        { path: 'src/a.ts', churn: 12, changes: 2, authorCount: 1, lastChangedAt: null },
+        { path: 'src/b.ts', churn: 1, changes: 1, authorCount: 1, lastChangedAt: null },
+      ]);
+
+      const result = await service.getDebtHeatmap('project-1');
+
+      expect(foldChurn).toHaveBeenCalledWith([historyRow], undefined);
+      expect(query.mock.calls[3][0]).toContain('tree_node_discussions');
+      expect(result).toEqual({
+        files: [
+          { path: 'src/a.ts', churn: 12, changes: 2, authorCount: 1, lastChangedAt: null, discussionCount: 3 },
+          { path: 'src/b.ts', churn: 1, changes: 1, authorCount: 1, lastChangedAt: null, discussionCount: 0 },
+        ],
+      });
+    });
+  });
+
+  describe('getBlastRadius', () => {
+    function mockGraph(nodes: string[], edges: [string, string][]) {
+      // getGraph = getFileTree (repo, header, sync rows, discussion counts) + repo + symbols + edges
+      query.mockResolvedValueOnce({ rows: [{ id: 'repo-uuid' }] });
+      query.mockResolvedValueOnce({ rows: [{ commit_sha: 's', author_name: null, author_email: null, authored_at: null }] });
+      query.mockResolvedValueOnce({ rows: nodes.map((path) => ({ path, node_type: 'file', node_hash: 'h', metrics: {} })) });
+      query.mockResolvedValueOnce({ rows: [] });
+      query.mockResolvedValueOnce({ rows: [{ id: 'repo-uuid' }] });
+      query.mockResolvedValueOnce({ rows: [] });
+      query.mockResolvedValueOnce({
+        rows: edges.map(([from, to]) => ({ from_path: from, from_symbol: null, to_path: to, to_symbol: null, edge_type: 'imports', label: null })),
+      });
+    }
+
+    it('walks importers of the selected file over the current edge set', async () => {
+      mockGraph(['a.ts', 'b.ts', 'c.ts'], [['b.ts', 'a.ts'], ['c.ts', 'b.ts']]);
+
+      const result = await service.getBlastRadius('project-1', 'a.ts');
+
+      expect(result).toEqual({
+        path: 'a.ts',
+        dependencies: [],
+        dependents: [
+          { path: 'b.ts', depth: 1, via: 'a.ts' },
+          { path: 'c.ts', depth: 2, via: 'b.ts' },
+        ],
+        truncated: false,
+      });
+    });
+
+    it('throws NotFoundException for a path that is not in the current tree', async () => {
+      mockGraph(['a.ts'], []);
+
+      await expect(service.getBlastRadius('project-1', 'missing.ts')).rejects.toThrow(NotFoundException);
+    });
+
+    it('throws NotFoundException when nothing has been ingested yet', async () => {
+      query.mockResolvedValueOnce({ rows: [{ id: 'repo-uuid' }] });
+      query.mockResolvedValueOnce({ rows: [] });
+
+      await expect(service.getBlastRadius('project-1', 'a.ts')).rejects.toThrow(NotFoundException);
     });
   });
 

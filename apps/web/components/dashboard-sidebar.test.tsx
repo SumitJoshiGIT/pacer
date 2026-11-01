@@ -124,7 +124,7 @@ describe("DashboardSidebar", () => {
       expect(screen.getByRole("link", { name: "Chat" })).toHaveAttribute("href", "/dashboard/projects/proj-1/chat");
       expect(screen.getByRole("link", { name: "Graph" })).toHaveAttribute("href", "/dashboard/projects/proj-1/graph");
       expect(screen.getByRole("link", { name: "Insights" })).toHaveAttribute("href", "/dashboard/projects/proj-1/insights");
-      expect(screen.getByRole("link", { name: "Analytics" })).toHaveAttribute("href", "/dashboard/projects/proj-1/analytics");
+      expect(screen.queryByRole("link", { name: "Analytics" })).not.toBeInTheDocument();
       expect(screen.getByRole("link", { name: "Settings" })).toHaveAttribute("href", "/dashboard/projects/proj-1/settings");
       expect(screen.queryByText("Overview")).not.toBeInTheDocument();
       expect(screen.queryByText("Organizations")).not.toBeInTheDocument();

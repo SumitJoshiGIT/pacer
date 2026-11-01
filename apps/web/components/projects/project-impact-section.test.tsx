@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { createQueryWrapper } from "@/test-utils/react-query";
 import type { Impact } from "@/lib/graph-api";
 
@@ -15,9 +16,11 @@ import { ProjectImpactSection } from "./project-impact-section";
 
 const projectId = "p-1";
 
-function renderSection() {
-  return render(<ProjectImpactSection projectId={projectId} />, { wrapper: createQueryWrapper() });
+function renderSection(onShowFiles?: (author: string) => void) {
+  return render(<ProjectImpactSection projectId={projectId} onShowFiles={onShowFiles} />, { wrapper: createQueryWrapper() });
 }
+
+const base = { window: "all" as const, since: null };
 
 describe("ProjectImpactSection", () => {
   beforeEach(() => {
@@ -33,6 +36,7 @@ describe("ProjectImpactSection", () => {
 
   it("groups entries by section and always shows the component breakdown alongside the score", async () => {
     const impact: Impact = {
+      ...base,
       entries: [
         {
           authorName: "Ada Lovelace",
@@ -64,6 +68,7 @@ describe("ProjectImpactSection", () => {
 
   it("shows a real reviewEngagement number instead of the placeholder once it's non-null", async () => {
     const impact: Impact = {
+      ...base,
       entries: [
         {
           authorName: "Ada Lovelace",
@@ -78,5 +83,31 @@ describe("ProjectImpactSection", () => {
     renderSection();
 
     expect(await screen.findByText(/Review engagement: 3/)).toBeInTheDocument();
+  });
+
+  it("refetches with the chosen window and explains an empty window", async () => {
+    getImpact.mockResolvedValueOnce({ ...base, entries: [] });
+    getImpact.mockResolvedValueOnce({ window: "30d", since: "2026-10-02T00:00:00.000Z", entries: [] });
+    const user = userEvent.setup();
+    renderSection();
+
+    expect(await screen.findByText(/no diffs in this window/i)).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText("Impact window"), "30d");
+
+    expect(getImpact).toHaveBeenLastCalledWith(projectId, "30d");
+  });
+
+  it("hands the entry's author to onShowFiles so the ownership list can filter to them (FR-5.4)", async () => {
+    getImpact.mockResolvedValue({
+      ...base,
+      entries: [{ authorName: "Ada", authorEmail: "ada@example.com", pathPrefix: "src", score: 1, components: { churnAdjustedDiffSize: 1, hotspotProximity: 0, reviewEngagement: null } }],
+    });
+    const onShowFiles = vi.fn();
+    const user = userEvent.setup();
+    renderSection(onShowFiles);
+
+    await user.click(await screen.findByRole("button", { name: "Show files" }));
+
+    expect(onShowFiles).toHaveBeenCalledWith("ada@example.com");
   });
 });

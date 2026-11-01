@@ -1,5 +1,4 @@
-import { ProjectOwnershipSection } from "@/components/projects/project-ownership-section";
-import { ProjectImpactSection } from "@/components/projects/project-impact-section";
+import { ProjectInsightsSection } from "@/components/projects/project-insights-section";
 
 export default async function ProjectInsightsPage({
   params,
@@ -8,10 +7,5 @@ export default async function ProjectInsightsPage({
 }) {
   const { projectId } = await params;
 
-  return (
-    <div className="space-y-4">
-      <ProjectOwnershipSection projectId={projectId} />
-      <ProjectImpactSection projectId={projectId} />
-    </div>
-  );
+  return <ProjectInsightsSection projectId={projectId} />;
 }

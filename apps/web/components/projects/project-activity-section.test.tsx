@@ -16,15 +16,15 @@ vi.mock("@/lib/github-api", async () => {
   return { ...actual, getEvents };
 });
 
-import { ProjectAnalyticsSection } from "./project-analytics-section";
+import { ProjectActivitySection } from "./project-activity-section";
 
 const projectId = "p-1";
 
 function renderSection() {
-  return render(<ProjectAnalyticsSection projectId={projectId} />, { wrapper: createQueryWrapper() });
+  return render(<ProjectActivitySection projectId={projectId} />, { wrapper: createQueryWrapper() });
 }
 
-describe("ProjectAnalyticsSection", () => {
+describe("ProjectActivitySection", () => {
   beforeEach(() => {
     listProjectTasks.mockReset();
     getEvents.mockReset();
@@ -40,15 +40,16 @@ describe("ProjectAnalyticsSection", () => {
     getEvents.mockResolvedValue([]);
     renderSection();
 
-    expect(await screen.findByText("67% of 3 tasks")).toBeInTheDocument();
-    expect(screen.getByText("33% of 3 tasks")).toBeInTheDocument();
+    expect(await screen.findByText(/2 · 67% of 3 tasks/)).toBeInTheDocument();
+    expect(screen.getByText(/1 · 33% of 3 tasks/)).toBeInTheDocument();
+    expect(screen.getByText(/0 · 0% of 3 tasks/)).toBeInTheDocument();
   });
 
   it("shows 'No tasks yet' when the project has none", async () => {
     listProjectTasks.mockResolvedValue([]);
     getEvents.mockResolvedValue([]);
     renderSection();
-    expect(await screen.findAllByText("No tasks yet")).toHaveLength(3);
+    expect(await screen.findByText("No tasks yet")).toBeInTheDocument();
   });
 
   it("shows a message when there are no GitHub events yet", async () => {

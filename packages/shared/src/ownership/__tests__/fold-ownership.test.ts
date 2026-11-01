@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { foldFileTree, foldImpact, foldOwnership, getPathOwners, type OwnershipHistoryRow } from "../fold-ownership.js";
+import { foldChurn, foldDirectoryOwnership, foldFileTree, foldProjectOwnership, foldImpact, foldOwnership, getPathOwners, type OwnershipHistoryRow } from "../fold-ownership.js";
 
 describe("foldOwnership", () => {
   const row = (overrides: Partial<OwnershipHistoryRow>): OwnershipHistoryRow => ({
@@ -230,5 +230,121 @@ describe("currentPaths gating", () => {
 
   it("keeps the old behaviour when no gate is passed", () => {
     expect(foldOwnership([row("a.ts", "added")]).map((e) => e.path)).toEqual(["a.ts"]);
+  });
+});
+
+describe("foldDirectoryOwnership", () => {
+  const ada = { authorName: "Ada", authorEmail: "ada@x.io" };
+  const grace = { authorName: "Grace", authorEmail: "grace@x.io" };
+
+  it("rolls each file up to every ancestor directory, and root-level files to 'root'", () => {
+    const dirs = foldDirectoryOwnership([
+      { path: "src/auth/a.ts", owners: [{ ...ada, share: 1 }], isKnowledgeIsland: true },
+      { path: "src/b.ts", owners: [{ ...grace, share: 1 }], isKnowledgeIsland: true },
+      { path: "README.md", owners: [{ ...ada, share: 1 }], isKnowledgeIsland: true }
+    ]);
+    expect(dirs.map((d) => [d.path, d.fileCount])).toEqual([
+      ["root", 1],
+      ["src", 2],
+      ["src/auth", 1]
+    ]);
+  });
+
+  it("averages shares across files so a directory's owners sum to 1", () => {
+    const [src] = foldDirectoryOwnership([
+      { path: "src/a.ts", owners: [{ ...ada, share: 1 }], isKnowledgeIsland: true },
+      { path: "src/b.ts", owners: [{ ...ada, share: 0.5 }, { ...grace, share: 0.5 }], isKnowledgeIsland: false }
+    ]);
+    expect(src.owners).toEqual([
+      { ...ada, share: 0.75 },
+      { ...grace, share: 0.25 }
+    ]);
+    expect(src.knowledgeIslandCount).toBe(1);
+  });
+
+  it("bus factor is the fewest owners covering half the directory", () => {
+    const [src] = foldDirectoryOwnership([
+      { path: "src/a.ts", owners: [{ ...ada, share: 0.4 }, { ...grace, share: 0.3 }, { authorName: "Linus", authorEmail: "l@x.io", share: 0.3 }], isKnowledgeIsland: false }
+    ]);
+    expect(src.busFactor).toBe(2);
+    expect(foldDirectoryOwnership([{ path: "src/a.ts", owners: [{ ...ada, share: 1 }], isKnowledgeIsland: true }])[0].busFactor).toBe(1);
+  });
+
+  it("folds the whole project as one module, and an empty project to a bus factor of 0", () => {
+    const project = foldProjectOwnership([
+      { path: "src/a.ts", owners: [{ ...ada, share: 1 }], isKnowledgeIsland: true },
+      { path: "docs/b.md", owners: [{ ...grace, share: 1 }], isKnowledgeIsland: true }
+    ]);
+    expect(project).toMatchObject({ path: ".", fileCount: 2, knowledgeIslandCount: 2, busFactor: 1 });
+    expect(foldProjectOwnership([])).toEqual({ path: ".", fileCount: 0, knowledgeIslandCount: 0, busFactor: 0, owners: [] });
+  });
+});
+
+describe("foldChurn", () => {
+  const row = (path: string, status: string, additions = 10, deletions = 2, extra: Partial<OwnershipHistoryRow> = {}): OwnershipHistoryRow => ({
+    path,
+    node_type: "file",
+    node_hash: "blob",
+    author_name: null,
+    author_email: "ada@x.io",
+    ...extra,
+    metrics: { status, additions, deletions, ...(extra.metrics ?? {}) }
+  });
+
+  it("sums additions and deletions, counts changes and distinct authors, keeps the latest date", () => {
+    const [a] = foldChurn([
+      row("a.ts", "added", 10, 0, { authored_at: "2026-01-01T00:00:00.000Z" }),
+      row("a.ts", "modified", 5, 5, { authored_at: "2026-03-01T00:00:00.000Z", author_email: "grace@x.io" }),
+      row("a.ts", "modified", 1, 1, { authored_at: "2026-02-01T00:00:00.000Z" })
+    ]);
+    expect(a).toEqual({ path: "a.ts", churn: 22, changes: 3, authorCount: 2, lastChangedAt: "2026-03-01T00:00:00.000Z" });
+  });
+
+  it("resets on deletion and carries across a rename, like ownership", () => {
+    const entries = foldChurn([
+      row("old.ts", "added", 10, 0),
+      row("new.ts", "renamed", 1, 1, { metrics: { previousPath: "old.ts" } }),
+      row("gone.ts", "added", 50, 0),
+      row("gone.ts", "removed", 0, 50),
+      row("gone.ts", "added", 1, 0)
+    ]);
+    expect(entries).toEqual([
+      expect.objectContaining({ path: "gone.ts", churn: 1, changes: 1 }),
+      expect.objectContaining({ path: "new.ts", churn: 12, changes: 2 })
+    ]);
+  });
+
+  it("reports only current paths when gated", () => {
+    expect(foldChurn([row("a.ts", "added"), row("b.ts", "added")], new Set(["b.ts"])).map((e) => e.path)).toEqual(["b.ts"]);
+  });
+});
+
+describe("foldImpact with a window", () => {
+  const row = (path: string, authored_at: string | null, author_email: string, additions = 10): OwnershipHistoryRow => ({
+    path,
+    node_type: "file",
+    node_hash: "blob",
+    metrics: { status: "added", additions, deletions: 0 },
+    author_name: null,
+    author_email,
+    authored_at
+  });
+
+  it("sums only diffs authored inside the window, dropping undated rows", () => {
+    const entries = foldImpact(
+      [row("src/a.ts", "2026-01-01T00:00:00.000Z", "ada@x.io", 100), row("src/a.ts", "2026-06-01T00:00:00.000Z", "ada@x.io", 5), row("src/b.ts", null, "grace@x.io", 7)],
+      undefined,
+      { since: new Date("2026-05-01T00:00:00.000Z") }
+    );
+    expect(entries).toEqual([expect.objectContaining({ authorEmail: "ada@x.io", pathPrefix: "src", components: expect.objectContaining({ churnAdjustedDiffSize: 5 }) })]);
+  });
+
+  it("still counts owners from the whole history for hotspotProximity", () => {
+    const entries = foldImpact(
+      [row("src/a.ts", "2026-01-01T00:00:00.000Z", "grace@x.io", 100), row("src/a.ts", "2026-06-01T00:00:00.000Z", "ada@x.io", 5)],
+      undefined,
+      { since: new Date("2026-05-01T00:00:00.000Z") }
+    );
+    expect(entries).toEqual([expect.objectContaining({ authorEmail: "ada@x.io", components: expect.objectContaining({ hotspotProximity: 1 }) })]);
   });
 });
