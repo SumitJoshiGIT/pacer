@@ -2,6 +2,7 @@ import { KpiCard } from "../components/kpi-card";
 import { PlanComparisonTable } from "../components/plan-comparison-table";
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
 import { HomeHeroCta } from "../components/home-hero-cta";
+import { ParticleSea } from "../components/particle-sea";
 import { ProjectGraphCanvasSection } from "../components/projects/project-graph-canvas-section";
 import type { Ownership, ProjectGraph } from "../lib/graph-api";
 import { ArrowRight, BarChart3, Bot, Database, GitBranch, ListChecks, MessageSquare, Network, ShieldCheck } from "lucide-react";
@@ -180,15 +181,11 @@ const demoGraphData: { graph: ProjectGraph; ownership: Ownership } = {
 export default function HomePage() {
   return (
     <main>
-      <section className="relative min-h-[calc(100svh-3.5rem)] overflow-hidden bg-[linear-gradient(135deg,#050505_0%,#111111_52%,#050505_100%)]">
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 -z-10 opacity-70"
-          style={{
-            background: "radial-gradient(ellipse 760px 520px at 8% 18%, rgba(255,255,255,0.07), transparent 68%)"
-          }}
-        />
-        <div className="mx-auto flex min-h-[calc(100svh-3.5rem)] max-w-6xl items-center px-6 py-20 sm:px-8 sm:py-24">
+      <section className="relative min-h-[calc(100svh-3.5rem)] overflow-hidden bg-[#03060a]">
+        <ParticleSea className="absolute inset-0 size-full" />
+        {/* Keeps the copy readable over the water and lets the sea sink into the page below it. */}
+        <div aria-hidden="true" className="hero-sea-scrim pointer-events-none absolute inset-0" />
+        <div className="relative mx-auto flex min-h-[calc(100svh-3.5rem)] max-w-6xl items-center px-6 py-20 sm:px-8 sm:py-24">
           <div className="max-w-3xl text-left hero-copy">
             <p className="hero-copy__eyebrow text-sm font-medium uppercase tracking-[0.18em] text-primary">Clarity for teams that move the business</p>
             <h1 className="hero-copy__title mt-5 max-w-4xl text-5xl font-semibold tracking-tight text-balance sm:text-6xl">
